@@ -514,4 +514,42 @@ class SoftRunController(
                         } ?: error("Gagal menyimpan file ke Pictures/SoftRun")
 
                         if (writtenBytes < 10_240L) {
-                            context.contentResolv
+                            context.contentResolver.delete(uri, null, null)
+                            error("File terlalu kecil ($writtenBytes byte), bukan file media valid.")
+                        }
+
+                        uri.toString()
+                    } finally {
+                        conn.disconnect()
+                    }
+                }
+            }
+
+            result.onSuccess { uriStr ->
+                downloadProgress = 100
+                statusText = "Tersimpan di Pictures/SoftRun"
+                savedItems.add(
+                    0,
+                    SavedMediaItem(
+                        title = currentPreview.title,
+                        sourceUrl = currentPreview.sourceUrl,
+                        platform = currentPreview.platform,
+                        format = option.format,
+                        quality = option.quality,
+                        uriString = uriStr
+                    )
+                )
+            }.onFailure { err ->
+                downloadProgress = 0
+                statusText = err.message ?: "Unduhan gagal."
+            }
+            isDownloading = false
+        }
+    }
+
+    suspend fun loadBitmap(url: String): Bitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            URL(url).openStream().use { BitmapFactory.decodeStream(it) }
+        }.getOrNull()
+    }
+}
