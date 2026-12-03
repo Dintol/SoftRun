@@ -331,8 +331,8 @@ object TikTokResolver {
     fun extractDirectMediaUrls(html: String, baseUrl: String = ""): List<String> {
         val unescaped = html
             .replace("&amp;", "&")
-            .replace("\/", "/")
-            .replace("\u0026", "&")
+            .replace("\\/", "/")
+            .replace("\\u0026", "&")
 
         val attrRegex = Regex(
             """(?:href|src|data-url|data-download|data-href|data-video|url)\s*[:=]\s*["'](https?://[^"']+)["']""",
@@ -375,7 +375,7 @@ object TikTokResolver {
     }
 
     private fun extractThumbnail(html: String, baseUrl: String): String? {
-        val unescaped = html.replace("&amp;", "&").replace("\/", "/")
+        val unescaped = html.replace("&amp;", "&").replace("\\/", "/")
         val imgRegex = Regex("""<img[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
         return imgRegex.findAll(unescaped)
             .map { it.groupValues[1] }
