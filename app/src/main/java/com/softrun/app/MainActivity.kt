@@ -156,6 +156,8 @@ fun SoftRunApp(
             when (selectedTab) {
                 0 -> HomeScreen(
                     controller = controller,
+                    incomingLink = sharedLink,
+                    onConsumeIncomingLink = onClearSharedLink,
                     modifier = Modifier.padding(padding)
                 )
                 1 -> GalleryScreen(
@@ -168,240 +170,6 @@ fun SoftRunApp(
                     modifier = Modifier.padding(padding)
                 )
             }
-
-            if (!sharedLink.isNullOrBlank()) {
-                SoftRunQuickShareSheet(
-                    sharedUrl = sharedLink,
-                    controller = controller,
-                    onDismiss = onClearSharedLink
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun SoftRunQuickShareSheet(
-    sharedUrl: String,
-    controller: SoftRunController,
-    onDismiss: () -> Unit
-) {
-    var activeServer by remember(sharedUrl) { mutableStateOf(TikTokServer.SERVER_2) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color(0xFFF6F5F0),
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.5.dp, Color(0xFF1A1A1A)),
-                    color = Color.White,
-                    modifier = Modifier.size(46.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "⬇",
-                            color = Color(0xFF1A1A1A),
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "SoftRun Simpan Cepat",
-                        color = Color(0xFF181818),
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 18.sp
-                    )
-                    Text(
-                        text = "Konfigurasi & unduh media",
-                        color = Color(0xFF6E6D68),
-                        fontSize = 13.sp
-                    )
-                }
-            }
-
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.5.dp, Color(0xFF1A1A1A)),
-                color = Color.White,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = Color(0xFF141414)
-                    ) {
-                        Text(
-                            text = "TIKTOK",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
-                            letterSpacing = 0.8.sp,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-
-                    Text(
-                        text = sharedUrl,
-                        color = Color(0xFF6B6A65),
-                        fontSize = 14.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            Text(
-                text = "OPSI SERVER",
-                color = Color(0xFF7A7974),
-                fontWeight = FontWeight.Bold,
-                fontSize = 11.sp,
-                letterSpacing = 1.4.sp
-            )
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                val s1Selected = activeServer == TikTokServer.SERVER_1
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(
-                        width = 1.5.dp,
-                        color = if (s1Selected) Color(0xFF141414) else Color(0xFF3A3A38)
-                    ),
-                    color = if (s1Selected) Color(0xFF141414) else Color.White,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { activeServer = TikTokServer.SERVER_1 }
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
-                    ) {
-                        Text(
-                            text = "Server 1",
-                            color = if (s1Selected) Color.White else Color(0xFF181818),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            text = "TikTokIO (HD / MP3)",
-                            color = if (s1Selected) Color(0xFFD0CFC9) else Color(0xFF6E6D68),
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                val s2Selected = activeServer == TikTokServer.SERVER_2
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(
-                        width = 1.5.dp,
-                        color = if (s2Selected) Color(0xFF141414) else Color(0xFF3A3A38)
-                    ),
-                    color = if (s2Selected) Color(0xFF141414) else Color.White,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { activeServer = TikTokServer.SERVER_2 }
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
-                    ) {
-                        Text(
-                            text = "Server 2",
-                            color = if (s2Selected) Color.White else Color(0xFF181818),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            text = "TikDownloader (1080p / 720p / MP3)",
-                            color = if (s2Selected) Color(0xFFD0CFC9) else Color(0xFF6E6D68),
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.5.dp, Color(0xFF1A1A1A)),
-                    color = Color.White,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .clickable { onDismiss() }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "Batal",
-                            color = Color(0xFF181818),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.5.dp, Color(0xFF141414)),
-                    color = Color(0xFF141414),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .clickable {
-                            controller.processLink(sharedUrl, "TikTok")
-                            controller.startWithServer(activeServer)
-                            onDismiss()
-                        }
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "Analisis",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp
-                        )
-                    }
-                }
-            }
         }
     }
 }
@@ -409,12 +177,26 @@ fun SoftRunQuickShareSheet(
 @Composable
 fun HomeScreen(
     controller: SoftRunController,
+    incomingLink: String? = null,
+    onConsumeIncomingLink: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var link by rememberSaveable { mutableStateOf("") }
     var platform by rememberSaveable { mutableStateOf("") }
     var submitted by rememberSaveable { mutableStateOf(false) }
     val clipboardManager = LocalClipboardManager.current
+
+    LaunchedEffect(incomingLink) {
+        if (!incomingLink.isNullOrBlank()) {
+            val clean = incomingLink.trim()
+            val detected = SoftRunDetector.detectPlatform(clean)
+            link = clean
+            platform = detected
+            submitted = true
+            controller.processLink(clean, detected)
+            onConsumeIncomingLink()
+        }
+    }
 
     if (controller.showServerDialog) {
         AlertDialog(
