@@ -114,7 +114,10 @@ object SoftRunDetector {
                 MediaOption("tt-nowm", "No Watermark MP4", "HD", MediaFormat.MP4, url),
                 MediaOption("tt-mp3", "Audio MP3", "MP3", MediaFormat.MP3, url)
             )
-            "Instagram" -> emptyList()
+            "Instagram" -> listOf(
+                MediaOption("ig-mp4", "Video / Reels MP4", "HD", MediaFormat.MP4, url),
+                MediaOption("ig-mp3", "Audio MP3", "MP3", MediaFormat.MP3, url)
+            )
             "YouTube Music" -> listOf(
                 MediaOption("ytm-hq", "Audio HQ MP3", "320kbps", MediaFormat.MP3, url),
                 MediaOption("ytm-std", "Audio MP3", "128kbps", MediaFormat.MP3, url),
@@ -361,6 +364,8 @@ object TikTokResolver {
                 lower.contains("muscdn") ||
                 lower.contains("tikwm.com/video") ||
                 lower.contains("snapcdn") ||
+                lower.contains("cdninstagram.com") ||
+                lower.contains("fbcdn.net") ||
                 lower.contains("googlevideo.com")
             (hasMediaExt || isCdnStream) &&
                 !lower.startsWith("https://tikdownloader.io") &&
@@ -446,6 +451,184 @@ object TikTokResolver {
     }
 }
 
+object InstagramResolver {
+
+    private const val MOBILE_UA =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Instagram 312.0.0.21.111 (iPhone14,2; iOS 17_0; en_US; en; scale=3.00; 1170x2532; 548921432)"
+
+    private const val WEB_UA =
+        "Mozilla/5.0 (Linux; Android 13; SM-G998B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+    suspend fun resolve(targetUrl: String): Result<MediaPreview> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanTarget = targetUrl.trim()
+            val shortcode = extractShortcode(cleanTarget)
+
+            // 1. Try public Instagram web/embed/graphql endpoints directly
+            if (!shortcode.isNullOrBlank()) {
+                val directPreview = resolveViaShortcodeEndpoints(cleanTarget, shortcode)
+                if (directPreview != null && directPreview.options.isNotEmpty()) {
+                    return@runCatching directPreview
+                }
+            }
+
+            // 2. Try web scraper providers for Instagram Reels / Posts / IGTV
+            val scraperPreview = resolveViaScraperProviders(cleanTarget)
+            if (scraperPreview != null && scraperPreview.options.isNotEmpty()) {
+                return@runCatching scraperPreview
+            }
+
+            error("Tidak dapat menemukan media publik dari tautan Instagram tersebut.")
+        }
+    }
+
+    fun extractShortcode(rawUrl: String): String? {
+        val regexList = listOf(
+            Regex("""instagram\.com/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE),
+            Regex("""instagram\.com/[A-Za-z0-9_.]+\/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)""", RegexOption.IGNORE_CASE)
+        )
+        for (r in regexList) {
+            val match = r.find(rawUrl.trim())?.groupValues?.getOrNull(1)
+            if (!match.isNullOrBlank()) return match
+        }
+        return null
+    }
+
+    private fun resolveViaShortcodeEndpoints(cleanTarget: String, shortcode: String): MediaPreview? {
+        val candidateUrls = listOf(
+            "https://www.instagram.com/p/$shortcode/embed/captioned/",
+            "https://www.instagram.com/reel/$shortcode/embed/",
+            "https://www.instagram.com/p/$shortcode/?__a=1&__d=dis"
+        )
+
+        for (endpoint in candidateUrls) {
+            val parsed = runCatching {
+                val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 12_000
+                    readTimeout = 15_000
+                    setRequestProperty("User-Agent", WEB_UA)
+                    setRequestProperty("Accept", "text/html,application/json,*/*")
+                    setRequestProperty("Accept-Language", "en-US,en;q=0.9,id;q=0.8")
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    conn.inputStream.bufferedReader().use { it.readText() }
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull() ?: continue
+
+            val unescaped = parsed
+                .replace("&amp;", "&")
+                .replace("""\/""", "/")
+                .replace("""\u0026""", "&")
+
+            val videoRegex = Regex(
+                """https?://[^\s"'<>()\]\\]*(?:cdninstagram\.com|fbcdn\.net)[^\s"'<>()\]\\]*\.mp4[^\s"'<>()\]\\]*""",
+                RegexOption.IGNORE_CASE
+            )
+            val videos = LinkedHashSet<String>()
+            videoRegex.findAll(unescaped).forEach { videos.add(it.value.trim()) }
+
+            if (videos.isNotEmpty()) {
+                val thumb = Regex("""<img[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+                    .findAll(unescaped)
+                    .map { it.groupValues[1] }
+                    .firstOrNull { !it.contains("logo", true) && !it.contains("icon", true) }
+
+                val title = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+                    .find(unescaped)?.groupValues?.getOrNull(1)?.trim()
+                    ?.takeIf { it.isNotBlank() && it.length < 120 }
+                    ?: "Instagram ($shortcode)"
+
+                val options = videos.take(2).mapIndexed { idx, dlUrl ->
+                    MediaOption(
+                        id = "ig-mp4-$idx",
+                        label = if (idx == 0) "Video HD MP4" else "Video SD MP4",
+                        quality = if (idx == 0) "HD" else "SD",
+                        format = MediaFormat.MP4,
+                        downloadUrl = dlUrl,
+                        sizeLabel = "MP4",
+                        requestUserAgent = MOBILE_UA,
+                        requestReferer = "https://www.instagram.com/"
+                    )
+                }
+
+                return MediaPreview(
+                    sourceUrl = cleanTarget,
+                    platform = "Instagram",
+                    title = title,
+                    thumbnailUrl = thumb,
+                    durationLabel = "Instagram",
+                    options = options
+                )
+            }
+        }
+        return null
+    }
+
+    private fun resolveViaScraperProviders(cleanTarget: String): MediaPreview? {
+        val encoded = URLEncoder.encode(cleanTarget, "UTF-8")
+        val endpoints = listOf(
+            "https://snapinsta.app/",
+            "https://igram.world/"
+        )
+
+        for (site in endpoints) {
+            val html = runCatching {
+                val body = "url=$encoded"
+                val conn = (URL(site).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    instanceFollowRedirects = true
+                    connectTimeout = 15_000
+                    readTimeout = 20_000
+                    setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                    setRequestProperty("User-Agent", WEB_UA)
+                    setRequestProperty("Referer", site)
+                }
+                try {
+                    conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                    if (conn.responseCode in 200..299) {
+                        conn.inputStream.bufferedReader().use { it.readText() }
+                    } else {
+                        null
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull() ?: continue
+
+            val links = TikTokResolver.extractDirectMediaUrls(html, site)
+            if (links.isNotEmpty()) {
+                val options = links.take(2).mapIndexed { idx, dlUrl ->
+                    MediaOption(
+                        id = "ig-scr-$idx",
+                        label = if (idx == 0) "Video MP4" else "Media MP4",
+                        quality = if (idx == 0) "HD" else "SD",
+                        format = MediaFormat.MP4,
+                        downloadUrl = dlUrl,
+                        sizeLabel = "IG",
+                        requestUserAgent = MOBILE_UA,
+                        requestReferer = "https://www.instagram.com/"
+                    )
+                }
+                return MediaPreview(
+                    sourceUrl = cleanTarget,
+                    platform = "Instagram",
+                    title = "Instagram Media",
+                    thumbnailUrl = null,
+                    durationLabel = "Instagram",
+                    options = options
+                )
+            }
+        }
+        return null
+    }
+}
+
 object YouTubeResolver {
 
     private data class InnerTubeClient(
@@ -463,7 +646,6 @@ object YouTubeResolver {
         val origin: String? = null
     )
 
-    // Prioritize clients whose googlevideo URLs allow direct unauthenticated Android/HTTP download without 403
     private val innerTubeClients = listOf(
         InnerTubeClient(
             name = "ANDROID_VR",
@@ -1018,16 +1200,12 @@ class SoftRunController(
             return
         }
 
-        if (platform == "Instagram") {
-            errorMessage = "Instagram — Coming Soon."
-            return
-        }
-
         isLoading = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 when (platform) {
                     "TikTok" -> return@withContext TikTokResolver.resolve(cleanUrl)
+                    "Instagram" -> return@withContext InstagramResolver.resolve(cleanUrl)
                     "YouTube", "YouTube Music" -> return@withContext YouTubeResolver.resolve(cleanUrl, platform)
                 }
                 runCatching {
