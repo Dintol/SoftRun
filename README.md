@@ -3,7 +3,7 @@
 Tiktok Media Downloader for Android.
 
 ## Features
-- TikTok
+- Foto
 - MP4 Video
 - MP3 Audio
 - Dark and Light Mode
