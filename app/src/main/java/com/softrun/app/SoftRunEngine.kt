@@ -512,6 +512,13 @@ object TikTokResolver {
 }
 
 object SoftRunStorage {
+    fun relativeFolderFor(format: MediaFormat): String {
+        return when (format) {
+            MediaFormat.MP3 -> "${Environment.DIRECTORY_MUSIC}/SoftRun"
+            MediaFormat.MP4, MediaFormat.PHOTO -> "${Environment.DIRECTORY_PICTURES}/SoftRun"
+        }
+    }
+
     fun saveToPicturesSoftRun(
         context: Context,
         inputStream: InputStream,
@@ -535,11 +542,12 @@ object SoftRunStorage {
             MediaFormat.MP3 -> "audio/mpeg"
             MediaFormat.PHOTO -> "image/jpeg"
         }
+        val targetFolder = relativeFolderFor(format)
 
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
             put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
-            put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/SoftRun")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, targetFolder)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
 
@@ -571,12 +579,32 @@ object SoftRunStorage {
         val resolver = context.contentResolver
         val results = mutableListOf<SavedMediaItem>()
 
-        data class QuerySpec(val uri: Uri, val format: MediaFormat, val quality: String)
+        data class QuerySpec(
+            val uri: Uri,
+            val format: MediaFormat,
+            val quality: String,
+            val pathPattern: String
+        )
 
         val specs = listOf(
-            QuerySpec(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), MediaFormat.MP4, "HD"),
-            QuerySpec(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), MediaFormat.MP3, "MP3"),
-            QuerySpec(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), MediaFormat.PHOTO, "PHOTO")
+            QuerySpec(
+                MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaFormat.MP4,
+                "HD",
+                "%Pictures/SoftRun%"
+            ),
+            QuerySpec(
+                MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaFormat.MP3,
+                "MP3",
+                "%Music/SoftRun%"
+            ),
+            QuerySpec(
+                MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
+                MediaFormat.PHOTO,
+                "PHOTO",
+                "%Pictures/SoftRun%"
+            )
         )
 
         val projection = arrayOf(
@@ -593,7 +621,7 @@ object SoftRunStorage {
                     spec.uri,
                     projection,
                     "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
-                    arrayOf("%Pictures/SoftRun%"),
+                    arrayOf(spec.pathPattern),
                     "${MediaStore.MediaColumns.DATE_ADDED} DESC"
                 )?.use { cursor ->
                     val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
@@ -799,7 +827,7 @@ class SoftRunController(
 
             result.onSuccess { (uriStr, totalBytes) ->
                 downloadProgress = 100
-                statusText = "Tersimpan di Pictures/SoftRun"
+                statusText = "Tersimpan di ${SoftRunStorage.relativeFolderFor(option.format)}"
                 savedItems.removeAll { it.uriString == uriStr }
                 savedItems.add(
                     0,
@@ -871,7 +899,7 @@ class SoftRunController(
                         }
                     }
                 }
-            } ?: error("Gagal menyimpan file ke Pictures/SoftRun")
+            } ?: error("Gagal menyimpan file ke ${SoftRunStorage.relativeFolderFor(format)}")
 
             if (writtenBytes < 10_240L) {
                 context.contentResolver.delete(uri, null, null)
