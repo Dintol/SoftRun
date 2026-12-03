@@ -704,10 +704,31 @@ class SoftRunController(
     var selectedServer by mutableStateOf(TikTokServer.SERVER_2)
         private set
 
+    var autoAskServer by mutableStateOf(true)
+        private set
+
     val savedItems = mutableStateListOf<SavedMediaItem>()
 
     init {
         refreshGallery()
+    }
+
+    fun updateDefaultServer(server: TikTokServer) {
+        selectedServer = server
+    }
+
+    fun updateAutoAskServer(enabled: Boolean) {
+        autoAskServer = enabled
+    }
+
+    fun resetPreviewState() {
+        preview = null
+        selectedOption = null
+        errorMessage = null
+        statusText = null
+        downloadProgress = 0
+        pendingTikTokUrl = ""
+        showServerDialog = false
     }
 
     fun refreshGallery() {
@@ -752,7 +773,11 @@ class SoftRunController(
         }
 
         pendingTikTokUrl = cleanUrl
-        showServerDialog = true
+        if (autoAskServer) {
+            showServerDialog = true
+        } else {
+            startWithServer(selectedServer)
+        }
     }
 
     fun dismissServerDialog() {
