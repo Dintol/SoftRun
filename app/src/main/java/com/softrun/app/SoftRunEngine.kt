@@ -347,8 +347,13 @@ object TikTokResolver {
             .replace("""\/""", "/")
             .replace("""\u0026""", "&")
 
-        val attrRegex = Regex(
-            """(?:href|src|data-url|data-download|data-href|data-video|url)\s*[:=]\s*["'](https?://[^"']+)["']""",
+        // Prioritize explicit download links / media attributes and actual media CDN URLs
+        val downloadAnchorRegex = Regex(
+            """<a[^>]+(?:href|data-href|data-url|data-download)=["'](https?://[^"']+)["'][^>]*>""",
+            RegexOption.IGNORE_CASE
+        )
+        val mediaAttrRegex = Regex(
+            """(?:data-url|data-download|data-href|data-video|video_url|hdplay|play|music)\s*[:=]\s*["']?(https?://[^"'\s<>)]+)""",
             RegexOption.IGNORE_CASE
         )
         val rawMediaRegex = Regex(
@@ -356,12 +361,46 @@ object TikTokResolver {
             RegexOption.IGNORE_CASE
         )
 
-        val candidates = LinkedHashSet<String>()
-        attrRegex.findAll(unescaped).forEach { candidates.add(it.groupValues[1].trim()) }
-        rawMediaRegex.findAll(unescaped).forEach { candidates.add(it.value.trim().trimEnd(',', ';')) }
+        val prioritized = LinkedHashSet<String>()
+        val secondary = LinkedHashSet<String>()
 
-        return candidates.filter { u ->
+        downloadAnchorRegex.findAll(unescaped).forEach { prioritized.add(it.groupValues[1].trim()) }
+        mediaAttrRegex.findAll(unescaped).forEach { prioritized.add(it.groupValues[1].trim()) }
+        rawMediaRegex.findAll(unescaped).forEach { secondary.add(it.value.trim().trimEnd(',', ';')) }
+
+        fun isValidMediaUrl(u: String): Boolean {
             val lower = u.lowercase()
+            if (u.isBlank() || u == baseUrl) return false
+
+            val isBlockedProviderOrAsset =
+                lower.contains("snapsave") ||
+                lower.contains("indown") ||
+                lower.contains("ytmp3") ||
+                lower.contains("tiktokio") ||
+                lower.contains("tikdownloader") ||
+                lower.contains("facebook") ||
+                lower.contains("downloader") ||
+                lower.contains("/assets/") ||
+                lower.contains("/static/") ||
+                lower.contains("/images/") ||
+                lower.contains("/img/") ||
+                lower.contains("logo") ||
+                lower.contains("icon") ||
+                lower.contains("favicon") ||
+                lower.contains("banner") ||
+                lower.contains("og-image") ||
+                lower.contains("apple-touch") ||
+                lower.contains("avatar") ||
+                lower.contains("sprite") ||
+                lower.contains(".png") ||
+                lower.contains(".svg") ||
+                lower.contains(".ico") ||
+                lower.contains(".js") ||
+                lower.contains(".css") ||
+                lower.contains(".woff")
+
+            if (isBlockedProviderOrAsset) return false
+
             val hasMediaExt = lower.contains(".mp4") ||
                 lower.contains(".mp3") ||
                 lower.contains(".m4a") ||
@@ -369,7 +408,8 @@ object TikTokResolver {
                 lower.contains(".jpg") ||
                 lower.contains(".jpeg") ||
                 lower.contains(".webp")
-            val isCdnStream = lower.contains("tiktokcdn") ||
+
+            val isRealMediaCdn = lower.contains("tiktokcdn") ||
                 lower.contains("byteoversea") ||
                 lower.contains("muscdn") ||
                 lower.contains("tikwm.com/video") ||
@@ -377,27 +417,20 @@ object TikTokResolver {
                 lower.contains("cdninstagram.com") ||
                 lower.contains("fbcdn.net") ||
                 lower.contains("scontent") ||
-                lower.contains("googlevideo.com")
-            val isProviderAsset = lower.contains("tikdownloader.io") ||
-                lower.contains("tiktokio.com") ||
-                lower.contains("indown.net") ||
-                lower.contains("snapsave.app") ||
-                lower.contains("ytmp3.gg") ||
-                lower.contains("ytmp3.gl") ||
-                lower.contains("logo") ||
-                lower.contains("icon") ||
-                lower.contains("favicon") ||
-                lower.contains("banner") ||
-                lower.contains("og-image") ||
-                lower.contains("apple-touch") ||
-                lower.contains(".png") ||
-                lower.contains(".svg") ||
-                lower.contains(".js") ||
-                lower.contains(".css")
-            (hasMediaExt || isCdnStream) &&
-                !isProviderAsset &&
-                u != baseUrl
-        }.toList()
+                lower.contains("googlevideo.com") ||
+                lower.contains("dl.") ||
+                lower.contains("/download") ||
+                lower.contains("/dl") ||
+                lower.contains("token=")
+
+            return hasMediaExt || isRealMediaCdn
+        }
+
+        val validPrioritized = prioritized.filter(::isValidMediaUrl)
+        if (validPrioritized.isNotEmpty()) {
+            return validPrioritized.distinct()
+        }
+        return secondary.filter(::isValidMediaUrl).distinct()
     }
 
     private fun extractThumbnail(html: String, baseUrl: String): String? {
@@ -549,11 +582,17 @@ object InstagramResolver {
         val lower = url.lowercase()
         return lower.contains("snapsave") ||
             lower.contains("indown") ||
+            lower.contains("snapcdn.app/assets") ||
+            lower.contains("/assets/") ||
+            lower.contains("/static/") ||
+            lower.contains("/images/") ||
             lower.contains("logo") ||
             lower.contains("icon") ||
             lower.contains("banner") ||
             lower.contains("favicon") ||
-            lower.contains("facebook downloader")
+            lower.contains("facebook") ||
+            lower.contains("downloader") ||
+            lower.contains("268x268")
     }
 
     private fun isPhotoUrl(url: String): Boolean {
