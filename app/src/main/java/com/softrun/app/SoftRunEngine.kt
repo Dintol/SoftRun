@@ -33,7 +33,8 @@ data class MediaOption(
     val quality: String,
     val format: MediaFormat,
     val downloadUrl: String,
-    val sizeLabel: String? = null
+    val sizeLabel: String? = null,
+    val requestUserAgent: String? = null
 )
 
 data class MediaPreview(
@@ -331,8 +332,8 @@ object TikTokResolver {
     fun extractDirectMediaUrls(html: String, baseUrl: String = ""): List<String> {
         val unescaped = html
             .replace("&amp;", "&")
-            .replace("\\/", "/")
-            .replace("\\u0026", "&")
+            .replace("\/", "/")
+            .replace("\u0026", "&")
 
         val attrRegex = Regex(
             """(?:href|src|data-url|data-download|data-href|data-video|url)\s*[:=]\s*["'](https?://[^"']+)["']""",
@@ -375,7 +376,7 @@ object TikTokResolver {
     }
 
     private fun extractThumbnail(html: String, baseUrl: String): String? {
-        val unescaped = html.replace("&amp;", "&").replace("\\/", "/")
+        val unescaped = html.replace("&amp;", "&").replace("\/", "/")
         val imgRegex = Regex("""<img[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
         return imgRegex.findAll(unescaped)
             .map { it.groupValues[1] }
@@ -449,6 +450,7 @@ object YouTubeResolver {
         val name: String,
         val version: String,
         val userAgent: String,
+        val clientHeaderId: String,
         val deviceMake: String? = null,
         val deviceModel: String? = null,
         val osName: String? = null,
@@ -462,6 +464,7 @@ object YouTubeResolver {
             name = "ANDROID_VR",
             version = "1.60.19",
             userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            clientHeaderId = "28",
             deviceMake = "Oculus",
             deviceModel = "Quest 3",
             osName = "Android",
@@ -472,6 +475,7 @@ object YouTubeResolver {
             name = "IOS",
             version = "20.10.4",
             userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            clientHeaderId = "5",
             deviceMake = "Apple",
             deviceModel = "iPhone16,2",
             osName = "iPhone",
@@ -481,12 +485,14 @@ object YouTubeResolver {
             name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
             version = "2.0",
             userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            clientHeaderId = "85",
             thirdPartyEmbedUrl = "https://www.youtube.com/"
         ),
         InnerTubeClient(
             name = "ANDROID_TESTSUITE",
             version = "1.9",
             userAgent = "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip",
+            clientHeaderId = "3",
             osName = "Android",
             osVersion = "11",
             androidSdk = 30
@@ -513,7 +519,6 @@ object YouTubeResolver {
 
             val options = mutableListOf<MediaOption>()
 
-            // 1. Multi-client InnerTube (ANDROID_VR, IOS, TVHTML5_SIMPLY_EMBEDDED_PLAYER, ANDROID_TESTSUITE)
             for (client in innerTubeClients) {
                 val res = resolveViaInnerTubeClient(videoId, isMusic, client)
                 if (!res.title.isNullOrBlank() && title.startsWith("YouTube ")) {
@@ -531,7 +536,6 @@ object YouTubeResolver {
                 }
             }
 
-            // 2. Fallback ke Piped / Invidious public API instances jika semua client InnerTube menolak
             if (options.isEmpty()) {
                 val fallbackRes = resolveViaPublicInstances(videoId, isMusic)
                 if (!fallbackRes.title.isNullOrBlank() && title.startsWith("YouTube ")) {
@@ -657,7 +661,7 @@ object YouTubeResolver {
                 readTimeout = 18_000
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("User-Agent", client.userAgent)
-                setRequestProperty("X-YouTube-Client-Name", if (client.name == "IOS") "5" else "3")
+                setRequestProperty("X-YouTube-Client-Name", client.clientHeaderId)
                 setRequestProperty("X-YouTube-Client-Version", client.version)
             }
             try {
@@ -710,7 +714,8 @@ object YouTubeResolver {
                                     quality = qLabel,
                                     format = MediaFormat.MP4,
                                     downloadUrl = url,
-                                    sizeLabel = sizeMb ?: "MP4"
+                                    sizeLabel = sizeMb ?: "MP4",
+                                    requestUserAgent = client.userAgent
                                 )
                             )
                         }
@@ -736,7 +741,8 @@ object YouTubeResolver {
                                     quality = "${bitrateKbps}kbps",
                                     format = MediaFormat.MP3,
                                     downloadUrl = url,
-                                    sizeLabel = sizeMb ?: tag
+                                    sizeLabel = sizeMb ?: tag,
+                                    requestUserAgent = client.userAgent
                                 )
                             )
                         }
@@ -812,7 +818,8 @@ object YouTubeResolver {
                                         quality = q,
                                         format = MediaFormat.MP4,
                                         downloadUrl = url,
-                                        sizeLabel = "MP4"
+                                        sizeLabel = "MP4",
+                                        requestUserAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
                                     )
                                 )
                             }
@@ -833,7 +840,8 @@ object YouTubeResolver {
                                         quality = "${bitrateKbps}kbps",
                                         format = MediaFormat.MP3,
                                         downloadUrl = url,
-                                        sizeLabel = "Audio"
+                                        sizeLabel = "Audio",
+                                        requestUserAgent = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
                                     )
                                 )
                             }
@@ -868,7 +876,7 @@ object SoftRunStorage {
     ): Uri? {
         val resolver = context.contentResolver
         val safeName = fileName
-            .replace(Regex("""[\\/:*?"<>|]"""), "_")
+            .replace(Regex("""[\/:*?"<>|]"""), "_")
             .trim()
             .ifEmpty { "softrun_${System.currentTimeMillis()}" } + ".${format.ext}"
 
@@ -1034,6 +1042,7 @@ class SoftRunController(
                         referer = currentPreview.sourceUrl,
                         fileName = "${currentPreview.title}_${option.quality}",
                         format = option.format,
+                        customUserAgent = option.requestUserAgent,
                         allowHtmlFallback = true
                     )
                 }
@@ -1066,23 +1075,27 @@ class SoftRunController(
         referer: String,
         fileName: String,
         format: MediaFormat,
+        customUserAgent: String? = null,
         allowHtmlFallback: Boolean
     ): String {
         val isGoogleVideo = targetUrl.contains("googlevideo.com", ignoreCase = true)
+        val effectiveUa = customUserAgent?.takeIf { it.isNotBlank() }
+            ?: if (isGoogleVideo) {
+                "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+            } else {
+                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
+            }
+
         val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
             instanceFollowRedirects = true
             connectTimeout = 15_000
             readTimeout = 30_000
-            setRequestProperty(
-                "User-Agent",
-                if (isGoogleVideo) {
-                    "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
-                } else {
-                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
-                }
-            )
-            if (!isGoogleVideo) {
+            setRequestProperty("User-Agent", effectiveUa)
+            if (isGoogleVideo) {
+                setRequestProperty("Accept", "*/*")
+                setRequestProperty("Accept-Encoding", "identity")
+            } else {
                 setRequestProperty("Referer", referer)
             }
         }
@@ -1110,6 +1123,7 @@ class SoftRunController(
                     referer = targetUrl,
                     fileName = fileName,
                     format = format,
+                    customUserAgent = effectiveUa,
                     allowHtmlFallback = false
                 )
             }
