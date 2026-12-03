@@ -7,8 +7,8 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -56,33 +56,21 @@ fun SoftRunApp() {
                     NavigationBarItem(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        icon = {
-                            Text("🏠")
-                        },
+                        icon = { Text("🏠") },
                         label = { Text("Beranda") }
                     )
+
                     NavigationBarItem(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        icon = {
-                            NavigationBarItem(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        icon = {
-                            Text("🖼️")
-                        },
+                        icon = { Text("🖼️") },
                         label = { Text("Galeri") }
                     )
+
                     NavigationBarItem(
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
-                        icon = {
-                            NavigationBarItem(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        icon = {
-                            Text("⚙️")
-                        },
+                        icon = { Text("⚙️") },
                         label = { Text("Pengaturan") }
                     )
                 }
@@ -150,14 +138,7 @@ fun HomeScreen(modifier: Modifier = Modifier) {
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Tautan media") },
             placeholder = { Text("https://...") },
-            leadingIcon = {
-                ,
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Tautan media") },
-            placeholder = { Text("https://...") },
-            leadingIcon = {
-                Text("🔗")
-            },
+            leadingIcon = { Text("🔗") },
             singleLine = true,
             shape = RoundedCornerShape(16.dp)
         )
@@ -203,6 +184,7 @@ fun HomeScreen(modifier: Modifier = Modifier) {
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
+
                     Text("Platform: $platform")
                     Text("Tautan berhasil dikenali.")
 
@@ -259,12 +241,10 @@ fun GalleryScreen(modifier: Modifier = Modifier) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
-        Icon(
-            Text(
-                 "⬇️",
-                style = 
-                    MaterialTheme.typography.displayLarge
-            )
+        Text(
+            "⬇️",
+            style = MaterialTheme.typography.displayLarge
+        )
 
         Spacer(Modifier.height(16.dp))
 
@@ -327,6 +307,7 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold
                     )
+
                     Text(
                         if (darkMode) "Dark Mode aktif" else "Light Mode aktif",
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -353,7 +334,9 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
+
                 Text("Versi aplikasi: 1.0")
+
                 Text(
                     "Simple and clean media downloader interface.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
