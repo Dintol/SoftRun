@@ -11,10 +11,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Collections
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.InsertLink
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -71,7 +71,7 @@ fun SoftRunApp() {
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
                         icon = {
-                            Icon(Icons.Default.Collections, contentDescription = "Galeri")
+                            Icon(Icons.Default.Folder, contentDescription = "Galeri")
                         },
                         label = { Text("Galeri") }
                     )
@@ -149,7 +149,7 @@ fun HomeScreen(modifier: Modifier = Modifier) {
             label = { Text("Tautan media") },
             placeholder = { Text("https://...") },
             leadingIcon = {
-                Icon(Icons.Default.Link, contentDescription = null)
+                Icon(Icons.Default.InsertLink, contentDescription = null)
             },
             singleLine = true,
             shape = RoundedCornerShape(16.dp)
@@ -253,7 +253,7 @@ fun GalleryScreen(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.Center
     ) {
         Icon(
-            Icons.Default.Download,
+            Icons.Default.FileDownload,
             contentDescription = null,
             modifier = Modifier.size(64.dp),
             tint = MaterialTheme.colorScheme.primary
