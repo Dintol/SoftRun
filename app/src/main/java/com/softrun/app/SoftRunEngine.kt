@@ -128,7 +128,8 @@ object TikTokResolver {
 
     suspend fun resolve(targetUrl: String): Result<MediaPreview> = withContext(Dispatchers.IO) {
         runCatching {
-            val encoded = URLEncoder.encode(targetUrl.trim(), "UTF-8")
+            val cleanTarget = targetUrl.trim()
+            val encoded = URLEncoder.encode(cleanTarget, "UTF-8")
 
             val candidates = listOf(
                 "https://tikdownloader.io/" to "tikdownloader.io",
@@ -141,50 +142,26 @@ object TikTokResolver {
             var usedProvider = "tikdownloader.io"
 
             for ((baseUrl, providerName) in candidates) {
-                val html = postFormOrGet(baseUrl, encoded) ?: continue
-                val links = extractDownloadUrls(html)
+                val html = postForm(baseUrl, encoded) ?: continue
+                val links = extractDownloadUrls(html, baseUrl)
                 if (links.isNotEmpty()) {
                     extractedLinks = links
-                    thumbnail = extractThumbnail(html)
+                    thumbnail = extractThumbnail(html, baseUrl)
                     title = extractTitle(html) ?: "TikTok ($providerName)"
                     usedProvider = providerName
                     break
                 }
             }
 
-            val options = if (extractedLinks.isNotEmpty()) {
-                buildOptionsFromLinks(extractedLinks, usedProvider)
-            } else {
-                listOf(
-                    MediaOption(
-                        id = "tt-nowm-1",
-                        label = "No Watermark MP4",
-                        quality = "HD",
-                        format = MediaFormat.MP4,
-                        downloadUrl = "$targetUrl#nowm",
-                        sizeLabel = usedProvider
-                    ),
-                    MediaOption(
-                        id = "tt-mp4-2",
-                        label = "Video MP4",
-                        quality = "SD",
-                        format = MediaFormat.MP4,
-                        downloadUrl = "$targetUrl#mp4",
-                        sizeLabel = usedProvider
-                    ),
-                    MediaOption(
-                        id = "tt-mp3-3",
-                        label = "Audio MP3",
-                        quality = "MP3",
-                        format = MediaFormat.MP3,
-                        downloadUrl = "$targetUrl#mp3",
-                        sizeLabel = usedProvider
-                    )
-                )
+            require(extractedLinks.isNotEmpty()) {
+                "Tautan video/audio TikTok tidak ditemukan dari provider."
             }
 
+            val options = buildOptionsFromLinks(extractedLinks, usedProvider)
+            require(options.isNotEmpty()) { "Opsi unduhan TikTok tidak tersedia." }
+
             MediaPreview(
-                sourceUrl = targetUrl.trim(),
+                sourceUrl = cleanTarget,
                 platform = "TikTok",
                 title = title,
                 thumbnailUrl = thumbnail,
@@ -194,12 +171,13 @@ object TikTokResolver {
         }
     }
 
-    private fun postFormOrGet(siteUrl: String, encodedUrl: String): String? {
+    private fun postForm(siteUrl: String, encodedUrl: String): String? {
         return runCatching {
             val formBody = "url=$encodedUrl"
             val conn = (URL(siteUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
+                instanceFollowRedirects = true
                 connectTimeout = 15_000
                 readTimeout = 20_000
                 setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
@@ -224,36 +202,72 @@ object TikTokResolver {
         }.getOrNull()
     }
 
-    private fun extractDownloadUrls(html: String): List<String> {
-        val regex = Regex("""https?://[^\s"'<>)]+\.(?:mp4|mp3)(?:\?[^\s"'<>)]*)?""", RegexOption.IGNORE_CASE)
-        return regex.findAll(html)
-            .map { it.value.replace("&amp;", "&") }
+    private fun extractDownloadUrls(html: String, baseUrl: String): List<String> {
+        val unescaped = html
+            .replace("&amp;", "&")
+            .replace("\\/", "/")
+            .replace("\\u0026", "&")
+
+        val regex = Regex(
+            """https?://[^\s"'<>()\\]+(?:\.(?:mp4|mp3|m4a|webm)(?:\?[^\s"'<>()\\]*)?|/(?:download|dl|get|video|media|stream)[^\s"'<>()\\]*)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        return regex.findAll(unescaped)
+            .map { it.value.trim().trimEnd(',', ';') }
+            .filter { u ->
+                !u.startsWith("https://tikdownloader.io", ignoreCase = true) &&
+                    !u.startsWith("https://tiktokio.com", ignoreCase = true) &&
+                    !u.contains("logo", ignoreCase = true) &&
+                    !u.contains("icon", ignoreCase = true) &&
+                    !u.contains(".png", ignoreCase = true) &&
+                    !u.contains(".jpg", ignoreCase = true) &&
+                    !u.contains(".jpeg", ignoreCase = true) &&
+                    !u.contains(".webp", ignoreCase = true) &&
+                    u != baseUrl
+            }
             .distinct()
             .toList()
     }
 
-    private fun extractThumbnail(html: String): String? {
+    private fun extractThumbnail(html: String, baseUrl: String): String? {
+        val unescaped = html.replace("&amp;", "&").replace("\\/", "/")
         val imgRegex = Regex("""<img[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
-        return imgRegex.findAll(html)
-            .map { it.groupValues[1].replace("&amp;", "&") }
+        return imgRegex.findAll(unescaped)
+            .map { it.groupValues[1] }
             .firstOrNull { u ->
-                !u.contains("logo", ignoreCase = true) &&
-                    !u.contains("icon", ignoreCase = true)
+                !u.startsWith(baseUrl, ignoreCase = true) &&
+                    !u.contains("logo", ignoreCase = true) &&
+                    !u.contains("icon", ignoreCase = true) &&
+                    !u.contains("avatar", ignoreCase = true)
             }
     }
 
     private fun extractTitle(html: String): String? {
-        val titleRegex = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        val titleRegex = Regex(
+            """<title[^>]*>(.*?)</title>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
         val raw = titleRegex.find(html)?.groupValues?.getOrNull(1)?.trim().orEmpty()
-        return raw.takeIf { it.isNotBlank() && it.length < 100 }
+        return raw.takeIf {
+            it.isNotBlank() &&
+                it.length < 100 &&
+                !it.contains("tikdownloader", ignoreCase = true) &&
+                !it.contains("tiktokio", ignoreCase = true)
+        }
     }
 
     private fun buildOptionsFromLinks(links: List<String>, providerName: String): List<MediaOption> {
         val list = mutableListOf<MediaOption>()
-        val mp4Links = links.filter { it.contains(".mp4", ignoreCase = true) }
-        val mp3Links = links.filter { it.contains(".mp3", ignoreCase = true) }
 
-        mp4Links.take(2).forEachIndexed { idx, dl ->
+        val audioLinks = links.filter {
+            it.contains(".mp3", ignoreCase = true) ||
+                it.contains(".m4a", ignoreCase = true) ||
+                it.contains("audio", ignoreCase = true)
+        }
+        val videoLinks = links.filterNot { audioLinks.contains(it) }
+
+        videoLinks.take(2).forEachIndexed { idx, dl ->
             val q = if (idx == 0) "No WM" else "HD"
             val label = if (idx == 0) "No Watermark MP4" else "Video HD MP4"
             list.add(
@@ -268,7 +282,7 @@ object TikTokResolver {
             )
         }
 
-        mp3Links.firstOrNull()?.let { audioUrl ->
+        audioLinks.firstOrNull()?.let { audioUrl ->
             list.add(
                 MediaOption(
                     id = "tt-mp3-0",
@@ -344,7 +358,7 @@ class SoftRunController(
     private val context: Context,
     private val scope: CoroutineScope
 ) {
-    // Ganti dengan endpoint API/resolver milikmu
+    // Ganti dengan endpoint API/resolver milikmu jika diperlukan
     private val resolverEndpoint = "https://YOUR_RESOLVER_ENDPOINT/api/resolve"
 
     var isLoading by mutableStateOf(false)
@@ -387,8 +401,7 @@ class SoftRunController(
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 if (platform == "TikTok") {
-                    val ttRes = TikTokResolver.resolve(cleanUrl)
-                    if (ttRes.isSuccess) return@withContext ttRes
+                    return@withContext TikTokResolver.resolve(cleanUrl)
                 }
                 runCatching {
                     val encoded = URLEncoder.encode(cleanUrl, "UTF-8")
@@ -452,64 +465,53 @@ class SoftRunController(
         scope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    val conn = (URL(option.downloadUrl).openConnection() as HttpURLConnection).apply {
+                    val cleanDlUrl = option.downloadUrl.trim()
+                    require(cleanDlUrl.startsWith("https://") || cleanDlUrl.startsWith("http://")) {
+                        "URL unduhan tidak valid."
+                    }
+
+                    val conn = (URL(cleanDlUrl).openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
+                        instanceFollowRedirects = true
                         connectTimeout = 15_000
                         readTimeout = 30_000
-                        setRequestProperty("User-Agent", "Mozilla/5.0")
+                        setRequestProperty(
+                            "User-Agent",
+                            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
+                        )
+                        setRequestProperty("Referer", currentPreview.sourceUrl)
                     }
                     try {
                         if (conn.responseCode !in 200..299) {
                             error("Gagal mengunduh (HTTP ${conn.responseCode})")
                         }
+
+                        val contentType = (conn.contentType ?: "").lowercase()
+                        val isNonMedia = contentType.startsWith("text/html") ||
+                            contentType.startsWith("text/plain") ||
+                            contentType.startsWith("application/json")
+                        require(!isNonMedia) {
+                            "Respons bukan file media (${contentType.ifBlank { "unknown" }})."
+                        }
+
                         val totalLen = conn.contentLengthLong
-                        conn.inputStream.use { input ->
-                            val uri = SoftRunStorage.saveToPicturesSoftRun(
+                        var writtenBytes = 0L
+
+                        val uri = conn.inputStream.use { input ->
+                            SoftRunStorage.saveToPicturesSoftRun(
                                 context = context,
                                 inputStream = input,
                                 fileName = "${currentPreview.title}_${option.quality}",
                                 format = option.format
                             ) { bytes ->
+                                writtenBytes = bytes
                                 if (totalLen > 0) {
                                     val pct = ((bytes * 100) / totalLen).toInt().coerceIn(0, 100)
                                     scope.launch(Dispatchers.Main) {
                                         downloadProgress = pct
                                     }
                                 }
-                            } ?: error("Gagal menyimpan file ke Pictures/SoftRun")
+                            }
+                        } ?: error("Gagal menyimpan file ke Pictures/SoftRun")
 
-                            uri.toString()
-                        }
-                    } finally {
-                        conn.disconnect()
-                    }
-                }
-            }
-
-            result.onSuccess { uriStr ->
-                downloadProgress = 100
-                statusText = "Tersimpan di Pictures/SoftRun"
-                savedItems.add(
-                    0,
-                    SavedMediaItem(
-                        title = currentPreview.title,
-                        sourceUrl = currentPreview.sourceUrl,
-                        platform = currentPreview.platform,
-                        format = option.format,
-                        quality = option.quality,
-                        uriString = uriStr
-                    )
-                )
-            }.onFailure { err ->
-                statusText = err.message ?: "Unduhan gagal."
-            }
-            isDownloading = false
-        }
-    }
-
-    suspend fun loadBitmap(url: String): Bitmap? = withContext(Dispatchers.IO) {
-        runCatching {
-            URL(url).openStream().use { BitmapFactory.decodeStream(it) }
-        }.getOrNull()
-    }
-}
+                        if (writtenBy
