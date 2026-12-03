@@ -378,17 +378,24 @@ object TikTokResolver {
                 lower.contains("fbcdn.net") ||
                 lower.contains("scontent") ||
                 lower.contains("googlevideo.com")
+            val isProviderAsset = lower.contains("tikdownloader.io") ||
+                lower.contains("tiktokio.com") ||
+                lower.contains("indown.net") ||
+                lower.contains("snapsave.app") ||
+                lower.contains("ytmp3.gg") ||
+                lower.contains("ytmp3.gl") ||
+                lower.contains("logo") ||
+                lower.contains("icon") ||
+                lower.contains("favicon") ||
+                lower.contains("banner") ||
+                lower.contains("og-image") ||
+                lower.contains("apple-touch") ||
+                lower.contains(".png") ||
+                lower.contains(".svg") ||
+                lower.contains(".js") ||
+                lower.contains(".css")
             (hasMediaExt || isCdnStream) &&
-                !lower.startsWith("https://tikdownloader.io") &&
-                !lower.startsWith("https://tiktokio.com") &&
-                !lower.startsWith("https://indown.net") &&
-                !lower.startsWith("https://snapsave.app") &&
-                !lower.contains("logo") &&
-                !lower.contains("icon") &&
-                !lower.contains("favicon") &&
-                !lower.contains(".png") &&
-                !lower.contains(".js") &&
-                !lower.contains(".css") &&
+                !isProviderAsset &&
                 u != baseUrl
         }.toList()
     }
@@ -486,6 +493,7 @@ object InstagramResolver {
             if (context != null) {
                 for ((siteUrl, providerName) in listOf("https://indown.net/" to "indown.net", "https://snapsave.app/" to "snapsave.app")) {
                     val webLinks = MoriWebExtractor.extractLinksViaWebView(context, siteUrl, cleanTarget)
+                        .filterNot { isProviderOrLogoUrl(it) }
                     if (webLinks.isNotEmpty()) {
                         val opts = webLinks.take(3).mapIndexed { idx, dlUrl ->
                             val photo = isPhotoUrl(dlUrl) && !dlUrl.contains(".mp4", true)
@@ -537,12 +545,25 @@ object InstagramResolver {
         return null
     }
 
+    private fun isProviderOrLogoUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("snapsave") ||
+            lower.contains("indown") ||
+            lower.contains("logo") ||
+            lower.contains("icon") ||
+            lower.contains("banner") ||
+            lower.contains("favicon") ||
+            lower.contains("facebook downloader")
+    }
+
     private fun isPhotoUrl(url: String): Boolean {
+        if (isProviderOrLogoUrl(url)) return false
         val lower = url.lowercase()
         return lower.contains(".jpg") ||
             lower.contains(".jpeg") ||
             lower.contains(".webp") ||
-            lower.contains("scontent")
+            lower.contains("scontent") ||
+            lower.contains("cdninstagram.com")
     }
 
     private fun resolveViaMoriScrapers(cleanTarget: String): MediaPreview? {
@@ -622,16 +643,8 @@ object InstagramResolver {
             }.getOrNull() ?: continue
 
             val links = TikTokResolver.extractDirectMediaUrls(html, siteUrl)
+                .filterNot { isProviderOrLogoUrl(it) }
             if (links.isNotEmpty()) {
-                val thumb = Regex("""<img[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
-                    .findAll(html.replace("&amp;", "&").replace("""\/""", "/"))
-                    .map { it.groupValues[1] }
-                    .firstOrNull { u ->
-                        !u.startsWith(siteUrl, ignoreCase = true) &&
-                            !u.contains("logo", true) &&
-                            !u.contains("icon", true)
-                    }
-
                 val options = links.take(3).mapIndexed { idx, dlUrl ->
                     val photo = isPhotoUrl(dlUrl) && !dlUrl.contains(".mp4", true)
                     MediaOption(
@@ -646,11 +659,13 @@ object InstagramResolver {
                     )
                 }
 
+                val realThumb = options.firstOrNull { it.format == MediaFormat.PHOTO }?.downloadUrl
+
                 return MediaPreview(
                     sourceUrl = cleanTarget,
                     platform = "Instagram",
                     title = "Instagram (${providerName.uppercase()})",
-                    thumbnailUrl = thumb,
+                    thumbnailUrl = realThumb,
                     durationLabel = providerName.uppercase(),
                     options = options
                 )
@@ -1706,6 +1721,16 @@ class SoftRunController(
             if (writtenBytes < 10_240L) {
                 context.contentResolver.delete(uri, null, null)
                 error("File terlalu kecil ($writtenBytes byte), bukan file media valid.")
+            }
+            if (format == MediaFormat.PHOTO) {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                context.contentResolver.openInputStream(uri)?.use { ins ->
+                    BitmapFactory.decodeStream(ins, null, bounds)
+                }
+                if (bounds.outWidth in 1..300 && bounds.outHeight in 1..300) {
+                    context.contentResolver.delete(uri, null, null)
+                    error("Gambar terdeteksi sebagai ikon/logo kecil (${bounds.outWidth}x${bounds.outHeight}), bukan foto postingan.")
+                }
             }
 
             return uri.toString()
