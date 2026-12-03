@@ -15,6 +15,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
+import android.webkit.WebViewClient
+import android.webkit.WebView
+import android.os.Looper
+import android.os.Handler
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
@@ -24,7 +30,8 @@ import java.net.URLEncoder
 
 enum class MediaFormat(val ext: String) {
     MP4("mp4"),
-    MP3("mp3")
+    MP3("mp3"),
+    PHOTO("jpg")
 }
 
 data class MediaOption(
@@ -345,7 +352,7 @@ object TikTokResolver {
             RegexOption.IGNORE_CASE
         )
         val rawMediaRegex = Regex(
-            """https?://[^\s"'<>()\]]+\.(?:mp4|mp3|m4a|webm)(?:\?[^\s"'<>()\]]*)?""",
+            """https?://[^\s"'<>()\]]+\.(?:mp4|mp3|m4a|webm|jpg|jpeg|webp)(?:\?[^\s"'<>()\]]*)?""",
             RegexOption.IGNORE_CASE
         )
 
@@ -358,7 +365,10 @@ object TikTokResolver {
             val hasMediaExt = lower.contains(".mp4") ||
                 lower.contains(".mp3") ||
                 lower.contains(".m4a") ||
-                lower.contains(".webm")
+                lower.contains(".webm") ||
+                lower.contains(".jpg") ||
+                lower.contains(".jpeg") ||
+                lower.contains(".webp")
             val isCdnStream = lower.contains("tiktokcdn") ||
                 lower.contains("byteoversea") ||
                 lower.contains("muscdn") ||
@@ -366,16 +376,17 @@ object TikTokResolver {
                 lower.contains("snapcdn") ||
                 lower.contains("cdninstagram.com") ||
                 lower.contains("fbcdn.net") ||
+                lower.contains("scontent") ||
                 lower.contains("googlevideo.com")
             (hasMediaExt || isCdnStream) &&
                 !lower.startsWith("https://tikdownloader.io") &&
                 !lower.startsWith("https://tiktokio.com") &&
+                !lower.startsWith("https://indown.net") &&
+                !lower.startsWith("https://snapsave.app") &&
                 !lower.contains("logo") &&
                 !lower.contains("icon") &&
+                !lower.contains("favicon") &&
                 !lower.contains(".png") &&
-                !lower.contains(".jpg") &&
-                !lower.contains(".jpeg") &&
-                !lower.contains(".webp") &&
                 !lower.contains(".js") &&
                 !lower.contains(".css") &&
                 u != baseUrl
@@ -461,7 +472,7 @@ object InstagramResolver {
 
     private const val IG_APP_ID = "936619743392459"
 
-    suspend fun resolve(targetUrl: String): Result<MediaPreview> = withContext(Dispatchers.IO) {
+    suspend fun resolve(targetUrl: String, context: Context? = null): Result<MediaPreview> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanTarget = targetUrl.trim()
 
@@ -471,7 +482,37 @@ object InstagramResolver {
                 return@runCatching moriPreview
             }
 
-            // 2. Fallback to direct shortcode/embed endpoints if scraper engines do not return media
+            // 2. WebView JS extractor fallback on Mori Instagram providers
+            if (context != null) {
+                for ((siteUrl, providerName) in listOf("https://indown.net/" to "indown.net", "https://snapsave.app/" to "snapsave.app")) {
+                    val webLinks = MoriWebExtractor.extractLinksViaWebView(context, siteUrl, cleanTarget)
+                    if (webLinks.isNotEmpty()) {
+                        val opts = webLinks.take(3).mapIndexed { idx, dlUrl ->
+                            val photo = isPhotoUrl(dlUrl) && !dlUrl.contains(".mp4", true)
+                            MediaOption(
+                                id = "ig-wv-$providerName-$idx",
+                                label = if (photo) "Unduh PHOTO" else if (idx == 0) "Video HD MP4" else "Media MP4",
+                                quality = if (photo) "PHOTO" else if (idx == 0) "HD" else "SD",
+                                format = if (photo) MediaFormat.PHOTO else MediaFormat.MP4,
+                                downloadUrl = dlUrl,
+                                sizeLabel = providerName.uppercase(),
+                                requestUserAgent = MOBILE_UA,
+                                requestReferer = siteUrl
+                            )
+                        }
+                        return@runCatching MediaPreview(
+                            sourceUrl = cleanTarget,
+                            platform = "Instagram",
+                            title = "Instagram (${providerName.uppercase()})",
+                            thumbnailUrl = opts.firstOrNull { it.format == MediaFormat.PHOTO }?.downloadUrl,
+                            durationLabel = providerName.uppercase(),
+                            options = opts
+                        )
+                    }
+                }
+            }
+
+            // 3. Fallback to direct shortcode/embed endpoints if scraper engines do not return media
             val shortcode = extractShortcode(cleanTarget)
             if (!shortcode.isNullOrBlank()) {
                 val directPreview = resolveViaShortcodeEndpoints(cleanTarget, shortcode)
@@ -494,6 +535,14 @@ object InstagramResolver {
             if (!match.isNullOrBlank()) return match
         }
         return null
+    }
+
+    private fun isPhotoUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains(".jpg") ||
+            lower.contains(".jpeg") ||
+            lower.contains(".webp") ||
+            lower.contains("scontent")
     }
 
     private fun resolveViaMoriScrapers(cleanTarget: String): MediaPreview? {
@@ -583,14 +632,15 @@ object InstagramResolver {
                             !u.contains("icon", true)
                     }
 
-                val options = links.take(2).mapIndexed { idx, dlUrl ->
+                val options = links.take(3).mapIndexed { idx, dlUrl ->
+                    val photo = isPhotoUrl(dlUrl) && !dlUrl.contains(".mp4", true)
                     MediaOption(
                         id = "ig-mori-$providerName-$idx",
-                        label = if (idx == 0) "Video HD MP4" else "Media MP4",
-                        quality = if (idx == 0) "HD" else "SD",
-                        format = MediaFormat.MP4,
+                        label = if (photo) "Unduh PHOTO" else if (idx == 0) "Video HD MP4" else "Media MP4",
+                        quality = if (photo) "PHOTO" else if (idx == 0) "HD" else "SD",
+                        format = if (photo) MediaFormat.PHOTO else MediaFormat.MP4,
                         downloadUrl = dlUrl,
-                        sizeLabel = providerName,
+                        sizeLabel = providerName.uppercase(),
                         requestUserAgent = MOBILE_UA,
                         requestReferer = siteUrl
                     )
@@ -599,9 +649,9 @@ object InstagramResolver {
                 return MediaPreview(
                     sourceUrl = cleanTarget,
                     platform = "Instagram",
-                    title = "Instagram ($providerName)",
+                    title = "Instagram (${providerName.uppercase()})",
                     thumbnailUrl = thumb,
-                    durationLabel = providerName,
+                    durationLabel = providerName.uppercase(),
                     options = options
                 )
             }
@@ -746,7 +796,7 @@ object YouTubeResolver {
         )
     )
 
-    suspend fun resolve(targetUrl: String, platform: String): Result<MediaPreview> = withContext(Dispatchers.IO) {
+    suspend fun resolve(targetUrl: String, platform: String, context: Context? = null): Result<MediaPreview> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanTarget = targetUrl.trim()
             val normalizedVideoUrl = normalizeYouTubeUrl(cleanTarget)
@@ -796,6 +846,35 @@ object YouTubeResolver {
                     durationLabel = pipedRes.durationLabel
                 }
                 options.addAll(pipedRes.options)
+            }
+
+            if (options.isEmpty() && context != null) {
+                for (provider in moriProviders) {
+                    val webLinks = MoriWebExtractor.extractLinksViaWebView(context, provider.pageUrl, normalizedVideoUrl)
+                    if (webLinks.isNotEmpty()) {
+                        webLinks.take(3).forEachIndexed { idx, dlUrl ->
+                            val lower = dlUrl.lowercase()
+                            val fmt = if (lower.contains(".mp3") || lower.contains(".m4a") || lower.contains("mp3") || lower.contains("audio") || (isMusic && !lower.contains("mp4"))) {
+                                MediaFormat.MP3
+                            } else {
+                                MediaFormat.MP4
+                            }
+                            options.add(
+                                MediaOption(
+                                    id = "yt-wv-${provider.name}-$idx-${fmt.ext}",
+                                    label = if (fmt == MediaFormat.MP3) "Audio MP3" else "Video MP4",
+                                    quality = if (fmt == MediaFormat.MP3) "MP3" else "HD",
+                                    format = fmt,
+                                    downloadUrl = dlUrl,
+                                    sizeLabel = provider.name,
+                                    requestUserAgent = WEB_UA,
+                                    requestReferer = provider.pageUrl
+                                )
+                            )
+                        }
+                        if (options.isNotEmpty()) break
+                    }
+                }
             }
 
             if (options.isEmpty()) {
@@ -1189,6 +1268,127 @@ object YouTubeResolver {
     }
 }
 
+object MoriWebExtractor {
+
+    private const val MOBILE_UA =
+        "Mozilla/5.0 (Linux; Android 13; SM-G998B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+    suspend fun extractLinksViaWebView(
+        context: Context,
+        providerUrl: String,
+        targetUrl: String,
+        waitMillis: Long = 6_500L
+    ): List<String> = withContext(Dispatchers.Main) {
+        suspendCancellableCoroutine { cont ->
+            val appCtx = context.applicationContext
+            val webView = WebView(appCtx).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.userAgentString = MOBILE_UA
+                settings.mediaPlaybackRequiresUserGesture = false
+            }
+
+            var finished = false
+            val handler = Handler(Looper.getMainLooper())
+
+            fun cleanupAndFinish(links: List<String>) {
+                if (finished) return
+                finished = true
+                handler.removeCallbacksAndMessages(null)
+                runCatching {
+                    webView.stopLoading()
+                    webView.destroy()
+                }
+                if (cont.isActive) {
+                    cont.resume(links)
+                }
+            }
+
+            val escapedTarget = JSONObject.quote(targetUrl)
+            val jsScript = """
+                (function() {
+                    var target = $escapedTarget;
+                    var inputs = document.querySelectorAll('input[type="text"], input[type="url"], input:not([type]), textarea');
+                    for (var i = 0; i < inputs.length; i++) {
+                        var el = inputs[i];
+                        var ph = (el.placeholder || '').toLowerCase();
+                        var nm = (el.name || '').toLowerCase();
+                        var id = (el.id || '').toLowerCase();
+                        if (ph.indexOf('url') !== -1 || ph.indexOf('link') !== -1 || ph.indexOf('paste') !== -1 ||
+                            nm.indexOf('url') !== -1 || nm.indexOf('link') !== -1 || id.indexOf('url') !== -1 || i === 0) {
+                            el.focus();
+                            el.value = target;
+                            el.dispatchEvent(new Event('input', { bubbles: true }));
+                            el.dispatchEvent(new Event('change', { bubbles: true }));
+                            break;
+                        }
+                    }
+                    var btns = document.querySelectorAll('button, input[type="submit"], a[role="button"]');
+                    for (var b = 0; b < btns.length; b++) {
+                        var btn = btns[b];
+                        var txt = (btn.innerText || btn.value || '').toLowerCase();
+                        if (txt.indexOf('download') !== -1 || txt.indexOf('convert') !== -1 ||
+                            txt.indexOf('get') !== -1 || txt.indexOf('start') !== -1 ||
+                            txt.indexOf('submit') !== -1 || btn.type === 'submit') {
+                            btn.click();
+                            break;
+                        }
+                    }
+                    return document.documentElement.outerHTML;
+                })();
+            """.trimIndent()
+
+            val pollRunnable = object : Runnable {
+                override fun run() {
+                    if (finished) return
+                    runCatching {
+                        webView.evaluateJavascript(
+                            "(function(){ return document.documentElement.outerHTML; })();"
+                        ) { rawHtml ->
+                            if (finished) return@evaluateJavascript
+                            val unquoted = runCatching {
+                                if (!rawHtml.isNullOrBlank() && rawHtml != "null") {
+                                    JSONObject("{\"h\":$rawHtml}").optString("h")
+                                } else ""
+                            }.getOrDefault("")
+                            val found = TikTokResolver.extractDirectMediaUrls(unquoted, providerUrl)
+                            if (found.isNotEmpty()) {
+                                cleanupAndFinish(found)
+                            }
+                        }
+                    }
+                    handler.postDelayed(this, 1_500L)
+                }
+            }
+
+            webView.webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (finished) return
+                    handler.postDelayed({
+                        if (!finished) {
+                            runCatching {
+                                webView.evaluateJavascript(jsScript) {
+                                    handler.postDelayed(pollRunnable, 1_200L)
+                                }
+                            }.onFailure {
+                                handler.postDelayed(pollRunnable, 1_200L)
+                            }
+                        }
+                    }, 800L)
+                }
+            }
+
+            cont.invokeOnCancellation {
+                handler.post { cleanupAndFinish(emptyList()) }
+            }
+
+            handler.postDelayed({ cleanupAndFinish(emptyList()) }, waitMillis)
+            webView.loadUrl(providerUrl)
+        }
+    }
+}
+
 object SoftRunStorage {
     fun saveToPicturesSoftRun(
         context: Context,
@@ -1206,10 +1406,12 @@ object SoftRunStorage {
         val collection = when (format) {
             MediaFormat.MP4 -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             MediaFormat.MP3 -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            MediaFormat.PHOTO -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         }
         val mimeType = when (format) {
             MediaFormat.MP4 -> "video/mp4"
             MediaFormat.MP3 -> "audio/mpeg"
+            MediaFormat.PHOTO -> "image/jpeg"
         }
 
         val values = ContentValues().apply {
@@ -1291,8 +1493,8 @@ class SoftRunController(
             val result = withContext(Dispatchers.IO) {
                 when (platform) {
                     "TikTok" -> return@withContext TikTokResolver.resolve(cleanUrl)
-                    "Instagram" -> return@withContext InstagramResolver.resolve(cleanUrl)
-                    "YouTube", "YouTube Music" -> return@withContext YouTubeResolver.resolve(cleanUrl, platform)
+                    "Instagram" -> return@withContext InstagramResolver.resolve(cleanUrl, context)
+                    "YouTube", "YouTube Music" -> return@withContext YouTubeResolver.resolve(cleanUrl, platform, context)
                 }
                 runCatching {
                     val encoded = URLEncoder.encode(cleanUrl, "UTF-8")
