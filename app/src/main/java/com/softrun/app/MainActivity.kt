@@ -9,12 +9,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Collections
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Download
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -63,7 +57,7 @@ fun SoftRunApp() {
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
                         icon = {
-                            Icon(Icons.Default.Home, contentDescription = "Beranda")
+                            Text("🏠")
                         },
                         label = { Text("Beranda") }
                     )
@@ -71,7 +65,11 @@ fun SoftRunApp() {
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
                         icon = {
-                            Icon(Icons.Default.Collections, contentDescription = "Galeri")
+                            NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = {
+                            Text("🖼️")
                         },
                         label = { Text("Galeri") }
                     )
@@ -79,7 +77,11 @@ fun SoftRunApp() {
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
                         icon = {
-                            Icon(Icons.Default.Settings, contentDescription = "Pengaturan")
+                            NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = {
+                            Text("⚙️")
                         },
                         label = { Text("Pengaturan") }
                     )
@@ -149,7 +151,12 @@ fun HomeScreen(modifier: Modifier = Modifier) {
             label = { Text("Tautan media") },
             placeholder = { Text("https://...") },
             leadingIcon = {
-                Icon(Icons.Default.Link, contentDescription = null)
+                ,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Tautan media") },
+            placeholder = { Text("https://...") },
+            leadingIcon = {
+                Text("🔗")
             },
             singleLine = true,
             shape = RoundedCornerShape(16.dp)
@@ -253,11 +260,11 @@ fun GalleryScreen(modifier: Modifier = Modifier) {
         verticalArrangement = Arrangement.Center
     ) {
         Icon(
-            Icons.Default.Download,
-            contentDescription = null,
-            modifier = Modifier.size(64.dp),
-            tint = MaterialTheme.colorScheme.primary
-        )
+            Text(
+                 "⬇️",
+                style = 
+                    MaterialTheme.typography.displayLarge
+            )
 
         Spacer(Modifier.height(16.dp))
 
