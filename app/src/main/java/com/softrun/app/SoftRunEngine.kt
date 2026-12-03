@@ -345,7 +345,7 @@ object TikTokResolver {
             RegexOption.IGNORE_CASE
         )
         val rawMediaRegex = Regex(
-            """https?://[^\s"'<>()\]+\.(?:mp4|mp3|m4a|webm)(?:\?[^\s"'<>()\]*)?""",
+            """https?://[^\s"'<>()\]]+\.(?:mp4|mp3|m4a|webm)(?:\?[^\s"'<>()\]]*)?""",
             RegexOption.IGNORE_CASE
         )
 
@@ -726,7 +726,6 @@ object YouTubeResolver {
         val apiEndpoints: List<String>
     )
 
-    // Mori scraper engines for YouTube & YouTube Music: Ytmp3.gg (media.ytmp3.gg) & Ytmp3.gl (ytmp3.gl)
     private val moriProviders = listOf(
         MoriYtProvider(
             name = "ytmp3.gg",
@@ -734,8 +733,7 @@ object YouTubeResolver {
             apiEndpoints = listOf(
                 "https://media.ytmp3.gg/api/convert",
                 "https://media.ytmp3.gg/api/resolve",
-                "https://ytmp3.gg/api/convert",
-                "https://ytmp3.gg/"
+                "https://ytmp3.gg/api/convert"
             )
         ),
         MoriYtProvider(
@@ -743,8 +741,7 @@ object YouTubeResolver {
             pageUrl = "https://ytmp3.gl/",
             apiEndpoints = listOf(
                 "https://ytmp3.gl/api/convert",
-                "https://ytmp3.gl/api/resolve",
-                "https://ytmp3.gl/"
+                "https://ytmp3.gl/api/resolve"
             )
         )
     )
@@ -768,6 +765,7 @@ object YouTubeResolver {
 
             val options = mutableListOf<MediaOption>()
 
+            // 1. Try Ytmp3.gg & Ytmp3.gl (Mori scraper engines)
             for (provider in moriProviders) {
                 val found = resolveViaMoriProvider(
                     provider = provider,
@@ -788,6 +786,23 @@ object YouTubeResolver {
                 }
             }
 
+            // 2. Fallback to Piped / Cobalt public stream extractors if Ytmp3 blocks direct server scraping
+            if (options.isEmpty()) {
+                val pipedRes = resolveViaPipedInstances(videoId, isMusic)
+                if (!pipedRes.title.isNullOrBlank() && title.startsWith("YouTube ")) {
+                    title = pipedRes.title
+                }
+                if (!pipedRes.durationLabel.isNullOrBlank() && durationLabel == null) {
+                    durationLabel = pipedRes.durationLabel
+                }
+                options.addAll(pipedRes.options)
+            }
+
+            if (options.isEmpty()) {
+                val cobaltOpts = resolveViaCobaltEndpoints(normalizedVideoUrl, isMusic)
+                options.addAll(cobaltOpts)
+            }
+
             require(options.isNotEmpty()) {
                 "Gagal mengambil tautan unduhan $effectivePlatform dari Ytmp3.gg / Ytmp3.gl."
             }
@@ -797,7 +812,7 @@ object YouTubeResolver {
                 platform = effectivePlatform,
                 title = title,
                 thumbnailUrl = thumb,
-                durationLabel = durationLabel ?: if (isMusic) "Ytmp3 Audio/MP4" else "Ytmp3 MP4/MP3",
+                durationLabel = durationLabel ?: if (isMusic) "Audio / MP4" else "MP4 / MP3",
                 options = options.distinctBy { "${it.format.ext}-${it.quality}-${it.downloadUrl}" }
             )
         }
@@ -822,9 +837,7 @@ object YouTubeResolver {
         var extractedTitle: String? = null
         var extractedDur: String? = null
 
-        // 1. Query JSON/convert endpoints first
         for (ep in provider.apiEndpoints) {
-            if (ep.endsWith("/")) continue
             val payloadUrls = listOf(
                 "$ep?url=$encodedNorm&v=$videoId",
                 "$ep?url=$encodedTarget&v=$videoId"
@@ -834,8 +847,8 @@ object YouTubeResolver {
                     val conn = (URL(reqUrl).openConnection() as HttpURLConnection).apply {
                         requestMethod = "GET"
                         instanceFollowRedirects = true
-                        connectTimeout = 10_000
-                        readTimeout = 15_000
+                        connectTimeout = 9_000
+                        readTimeout = 12_000
                         setRequestProperty("User-Agent", WEB_UA)
                         setRequestProperty("Accept", "application/json, text/plain, */*")
                         setRequestProperty("Referer", provider.pageUrl)
@@ -865,72 +878,160 @@ object YouTubeResolver {
             }
         }
 
-        // 2. Submit form on provider web page (ytmp3.gg / ytmp3.gl)
-        val html = runCatching {
-            val pageConn = (URL(provider.pageUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                instanceFollowRedirects = true
-                connectTimeout = 10_000
-                readTimeout = 15_000
-                setRequestProperty("User-Agent", WEB_UA)
-            }
-            val pageHtml = try {
-                if (pageConn.responseCode in 200..299) {
-                    pageConn.inputStream.bufferedReader().use { it.readText() }
-                } else {
-                    ""
-                }
-            } finally {
-                pageConn.disconnect()
-            }
-
-            val hiddenInputs = mutableListOf<String>()
-            val inputRegex = Regex("""<input[^>]+type=["']hidden["'][^>]*>""", RegexOption.IGNORE_CASE)
-            val nameRegex = Regex("""name=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            val valRegex = Regex("""value=["']([^"']*)["']""", RegexOption.IGNORE_CASE)
-            inputRegex.findAll(pageHtml).forEach { m ->
-                val tag = m.value
-                val name = nameRegex.find(tag)?.groupValues?.getOrNull(1)?.trim()
-                if (!name.isNullOrBlank() && !name.equals("url", ignoreCase = true)) {
-                    val value = valRegex.find(tag)?.groupValues?.getOrNull(1).orEmpty()
-                    hiddenInputs.add("${URLEncoder.encode(name, "UTF-8")}=${URLEncoder.encode(value, "UTF-8")}")
-                }
-            }
-
-            val formBody = (listOf("url=$encodedNorm") + hiddenInputs).joinToString("&")
-            val postConn = (URL(provider.pageUrl).openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
-                doOutput = true
-                instanceFollowRedirects = true
-                connectTimeout = 12_000
-                readTimeout = 18_000
-                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
-                setRequestProperty("User-Agent", WEB_UA)
-                setRequestProperty("Referer", provider.pageUrl)
-            }
-            try {
-                postConn.outputStream.use { os ->
-                    os.write(formBody.toByteArray(Charsets.UTF_8))
-                }
-                if (postConn.responseCode in 200..299) {
-                    postConn.inputStream.bufferedReader().use { it.readText() }
-                } else {
-                    null
-                }
-            } finally {
-                postConn.disconnect()
-            }
-        }.getOrNull()
-
-        if (!html.isNullOrBlank()) {
-            val parsedFromJson = parseJsonResponse(html, provider.name, isMusic)
-            if (parsedFromJson.first != null && extractedTitle == null) extractedTitle = parsedFromJson.first
-            if (parsedFromJson.second != null && extractedDur == null) extractedDur = parsedFromJson.second
-            collected.addAll(parsedFromJson.third)
-            collected.addAll(extractMediaOptionsFromText(html, provider.name, provider.pageUrl, isMusic))
-        }
-
         return MoriYtResult(collected, extractedTitle, extractedDur)
+    }
+
+    private fun resolveViaPipedInstances(videoId: String, isMusic: Boolean): MoriYtResult {
+        val instances = listOf(
+            "https://pipedapi.kavin.rocks/streams/$videoId",
+            "https://pipedapi.tokhmi.xyz/streams/$videoId",
+            "https://api.piped.private.coffee/streams/$videoId",
+            "https://piped-api.lunar.icu/streams/$videoId"
+        )
+        for (api in instances) {
+            val res = runCatching {
+                val conn = (URL(api).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    instanceFollowRedirects = true
+                    connectTimeout = 9_000
+                    readTimeout = 12_000
+                    setRequestProperty("User-Agent", WEB_UA)
+                    setRequestProperty("Accept", "application/json")
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(body)
+                    val title = json.optString("title").trim().takeIf { it.isNotBlank() }
+                    val durSec = json.optInt("duration", 0)
+                    val durStr = if (durSec > 0) String.format("%d:%02d", durSec / 60, durSec % 60) else null
+
+                    val videos = mutableListOf<MediaOption>()
+                    val audios = mutableListOf<MediaOption>()
+
+                    val vArr = json.optJSONArray("videoStreams")
+                    if (vArr != null) {
+                        for (i in 0 until vArr.length()) {
+                            val v = vArr.optJSONObject(i) ?: continue
+                            val u = v.optString("url").trim()
+                            val videoOnly = v.optBoolean("videoOnly", true)
+                            val mime = v.optString("mimeType").lowercase()
+                            if (u.startsWith("http") && !videoOnly && mime.contains("mp4")) {
+                                val q = v.optString("quality").ifBlank { "720p" }
+                                videos.add(
+                                    MediaOption(
+                                        id = "yt-piped-v-$q-$i",
+                                        label = "$q MP4",
+                                        quality = q,
+                                        format = MediaFormat.MP4,
+                                        downloadUrl = u,
+                                        sizeLabel = "MP4",
+                                        requestUserAgent = WEB_UA
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    val aArr = json.optJSONArray("audioStreams")
+                    if (aArr != null) {
+                        for (i in 0 until aArr.length()) {
+                            val a = aArr.optJSONObject(i) ?: continue
+                            val u = a.optString("url").trim()
+                            if (u.startsWith("http")) {
+                                val bitrateKbps = (a.optInt("bitrate", 128_000) / 1000).coerceAtLeast(64)
+                                audios.add(
+                                    MediaOption(
+                                        id = "yt-piped-a-$bitrateKbps-$i",
+                                        label = if (isMusic) "Audio HQ ($bitrateKbps kbps)" else "Audio ($bitrateKbps kbps)",
+                                        quality = "${bitrateKbps}kbps",
+                                        format = MediaFormat.MP3,
+                                        downloadUrl = u,
+                                        sizeLabel = "Audio",
+                                        requestUserAgent = WEB_UA
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    val bestAudios = audios.sortedByDescending {
+                        it.quality.filter(Char::isDigit).toIntOrNull() ?: 0
+                    }.take(2)
+                    val bestVideos = videos.distinctBy { it.quality }.take(2)
+                    val combined = if (isMusic) bestAudios + bestVideos else bestVideos + bestAudios
+                    if (combined.isEmpty()) return@runCatching null
+                    MoriYtResult(combined, title, durStr)
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+
+            if (res != null && res.options.isNotEmpty()) {
+                return res
+            }
+        }
+        return MoriYtResult()
+    }
+
+    private fun resolveViaCobaltEndpoints(normalizedUrl: String, isMusic: Boolean): List<MediaOption> {
+        val endpoints = listOf(
+            "https://cobalt-api.kwiatekmiki.com/",
+            "https://api.cobalt.tools/"
+        )
+        for (ep in endpoints) {
+            val found = runCatching {
+                val payload = JSONObject().apply {
+                    put("url", normalizedUrl)
+                    put("downloadMode", if (isMusic) "audio" else "auto")
+                    put("audioFormat", "mp3")
+                }.toString()
+
+                val conn = (URL(ep).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    doOutput = true
+                    instanceFollowRedirects = true
+                    connectTimeout = 9_000
+                    readTimeout = 12_000
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("User-Agent", WEB_UA)
+                }
+                try {
+                    conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+                    if (conn.responseCode !in 200..299) return@runCatching emptyList<MediaOption>()
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(body)
+                    val status = json.optString("status")
+                    if (status == "tunnel" || status == "redirect") {
+                        val dl = json.optString("url").trim()
+                        if (dl.startsWith("http")) {
+                            val fmt = if (isMusic) MediaFormat.MP3 else MediaFormat.MP4
+                            listOf(
+                                MediaOption(
+                                    id = "yt-cb-0",
+                                    label = if (isMusic) "Audio HQ MP3" else "Video HD MP4",
+                                    quality = if (isMusic) "320kbps" else "HD",
+                                    format = fmt,
+                                    downloadUrl = dl,
+                                    sizeLabel = "Stream",
+                                    requestUserAgent = WEB_UA
+                                )
+                            )
+                        } else {
+                            emptyList()
+                        }
+                    } else {
+                        emptyList()
+                    }
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrDefault(emptyList())
+
+            if (found.isNotEmpty()) return found
+        }
+        return emptyList()
     }
 
     private fun parseJsonResponse(
@@ -1013,7 +1114,7 @@ object YouTubeResolver {
         val options = mutableListOf<MediaOption>()
         urls.take(4).forEachIndexed { idx, dlUrl ->
             val lower = dlUrl.lowercase()
-            val fmt = if (lower.contains(".mp3") || lower.contains(".m4a") || lower.contains("mp3") || lower.contains("audio") || isMusic && !lower.contains("mp4")) {
+            val fmt = if (lower.contains(".mp3") || lower.contains(".m4a") || lower.contains("mp3") || lower.contains("audio") || (isMusic && !lower.contains("mp4"))) {
                 MediaFormat.MP3
             } else {
                 MediaFormat.MP4
