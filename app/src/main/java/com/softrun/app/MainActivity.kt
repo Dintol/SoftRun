@@ -47,22 +47,64 @@ import androidx.compose.ui.window.DialogProperties
 import java.io.InputStream
 
 class MainActivity : ComponentActivity() {
+    private val sharedLinkState = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        extractTikTokShare(intent)?.let { sharedLinkState.value = it }
         setContent {
-            SoftRunApp()
+            SoftRunApp(
+                sharedLink = sharedLinkState.value,
+                onClearSharedLink = { sharedLinkState.value = null }
+            )
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractTikTokShare(intent)?.let { sharedLinkState.value = it }
+    }
+
+    private fun extractTikTokShare(intent: Intent?): String? {
+        if (intent == null) return null
+        val candidate = when (intent.action) {
+            Intent.ACTION_SEND -> {
+                if (intent.type?.startsWith("text/") == true) {
+                    intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+                } else {
+                    ""
+                }
+            }
+            Intent.ACTION_VIEW -> intent.dataString.orEmpty()
+            else -> ""
+        }
+        if (candidate.isBlank()) return null
+        val urlMatch = Regex("""https?://[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+            .findAll(candidate)
+            .map { it.value.trim().trimEnd('.', ',', ')', ']', ';') }
+            .firstOrNull { SoftRunDetector.detectPlatform(it) == "TikTok" }
+        return urlMatch ?: candidate.trim().takeIf { SoftRunDetector.detectPlatform(it) == "TikTok" }
     }
 }
 
 @Composable
-fun SoftRunApp() {
+fun SoftRunApp(
+    sharedLink: String? = null,
+    onClearSharedLink: () -> Unit = {}
+) {
     var darkMode by rememberSaveable { mutableStateOf(true) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val controller = remember { SoftRunController(context.applicationContext, scope) }
+
+    LaunchedEffect(sharedLink) {
+        if (!sharedLink.isNullOrBlank()) {
+            selectedTab = 0
+        }
+    }
 
     val colors = if (darkMode) {
         darkColorScheme(
@@ -125,6 +167,240 @@ fun SoftRunApp() {
                     onDarkModeChange = { darkMode = it },
                     modifier = Modifier.padding(padding)
                 )
+            }
+
+            if (!sharedLink.isNullOrBlank()) {
+                SoftRunQuickShareSheet(
+                    sharedUrl = sharedLink,
+                    controller = controller,
+                    onDismiss = onClearSharedLink
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SoftRunQuickShareSheet(
+    sharedUrl: String,
+    controller: SoftRunController,
+    onDismiss: () -> Unit
+) {
+    var activeServer by remember(sharedUrl) { mutableStateOf(TikTokServer.SERVER_2) }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFFF6F5F0),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.5.dp, Color(0xFF1A1A1A)),
+                    color = Color.White,
+                    modifier = Modifier.size(46.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "⬇",
+                            color = Color(0xFF1A1A1A),
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "SoftRun Simpan Cepat",
+                        color = Color(0xFF181818),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp
+                    )
+                    Text(
+                        text = "Konfigurasi & unduh media",
+                        color = Color(0xFF6E6D68),
+                        fontSize = 13.sp
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.5.dp, Color(0xFF1A1A1A)),
+                color = Color.White,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = Color(0xFF141414)
+                    ) {
+                        Text(
+                            text = "TIKTOK",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            letterSpacing = 0.8.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+
+                    Text(
+                        text = sharedUrl,
+                        color = Color(0xFF6B6A65),
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            Text(
+                text = "OPSI SERVER",
+                color = Color(0xFF7A7974),
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp,
+                letterSpacing = 1.4.sp
+            )
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val s1Selected = activeServer == TikTokServer.SERVER_1
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        width = 1.5.dp,
+                        color = if (s1Selected) Color(0xFF141414) else Color(0xFF3A3A38)
+                    ),
+                    color = if (s1Selected) Color(0xFF141414) else Color.White,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { activeServer = TikTokServer.SERVER_1 }
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
+                    ) {
+                        Text(
+                            text = "Server 1",
+                            color = if (s1Selected) Color.White else Color(0xFF181818),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            text = "TikTokIO (HD / MP3)",
+                            color = if (s1Selected) Color(0xFFD0CFC9) else Color(0xFF6E6D68),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                val s2Selected = activeServer == TikTokServer.SERVER_2
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        width = 1.5.dp,
+                        color = if (s2Selected) Color(0xFF141414) else Color(0xFF3A3A38)
+                    ),
+                    color = if (s2Selected) Color(0xFF141414) else Color.White,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { activeServer = TikTokServer.SERVER_2 }
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp)
+                    ) {
+                        Text(
+                            text = "Server 2",
+                            color = if (s2Selected) Color.White else Color(0xFF181818),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            text = "TikDownloader (1080p / 720p / MP3)",
+                            color = if (s2Selected) Color(0xFFD0CFC9) else Color(0xFF6E6D68),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.5.dp, Color(0xFF1A1A1A)),
+                    color = Color.White,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clickable { onDismiss() }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Batal",
+                            color = Color(0xFF181818),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.5.dp, Color(0xFF141414)),
+                    color = Color(0xFF141414),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .clickable {
+                            controller.processLink(sharedUrl, "TikTok")
+                            controller.startWithServer(activeServer)
+                            onDismiss()
+                        }
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Analisis",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
+                }
             }
         }
     }
@@ -541,6 +817,25 @@ private fun PreviewThumbnail(
     }
 }
 
+private fun shareMediaItem(context: android.content.Context, item: SavedMediaItem) {
+    runCatching {
+        val uri = Uri.parse(item.uriString)
+        val mime = when (item.format) {
+            MediaFormat.MP4 -> "video/mp4"
+            MediaFormat.MP3 -> "audio/mpeg"
+            MediaFormat.PHOTO -> "image/jpeg"
+        }
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_TITLE, item.title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(sendIntent, "Bagikan ${item.title}")
+        context.startActivity(chooser)
+    }
+}
+
 @Composable
 fun GalleryScreen(
     controller: SoftRunController,
@@ -551,6 +846,7 @@ fun GalleryScreen(
     var sortNewest by rememberSaveable { mutableStateOf(true) }
     var activePlayerItem by remember { mutableStateOf<SavedMediaItem?>(null) }
     var itemToDelete by remember { mutableStateOf<SavedMediaItem?>(null) }
+    val galleryContext = LocalContext.current
 
     val filteredItems = remember(controller.savedItems.size, searchQuery, selectedFilter, sortNewest) {
         val base = controller.savedItems.filter { item ->
@@ -741,6 +1037,7 @@ fun GalleryScreen(
                         item = item,
                         controller = controller,
                         onPlayClick = { activePlayerItem = item },
+                        onShareClick = { shareMediaItem(galleryContext, item) },
                         onDeleteClick = { itemToDelete = item }
                     )
                 }
@@ -754,6 +1051,7 @@ private fun MoriGalleryCard(
     item: SavedMediaItem,
     controller: SoftRunController,
     onPlayClick: () -> Unit,
+    onShareClick: () -> Unit,
     onDeleteClick: () -> Unit
 ) {
     var thumbBitmap by remember(item.uriString) { mutableStateOf<Bitmap?>(null) }
@@ -868,13 +1166,25 @@ private fun MoriGalleryCard(
                     )
                 }
 
-                Text(
-                    text = "🗑️",
-                    fontSize = 14.sp,
-                    modifier = Modifier
-                        .clickable { onDeleteClick() }
-                        .padding(start = 6.dp, top = 4.dp, bottom = 4.dp)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "📤",
+                        fontSize = 14.sp,
+                        modifier = Modifier
+                            .clickable { onShareClick() }
+                            .padding(horizontal = 5.dp, vertical = 4.dp)
+                    )
+                    Text(
+                        text = "🗑️",
+                        fontSize = 14.sp,
+                        modifier = Modifier
+                            .clickable { onDeleteClick() }
+                            .padding(start = 3.dp, end = 2.dp, top = 4.dp, bottom = 4.dp)
+                    )
+                }
             }
         }
     }
@@ -912,7 +1222,10 @@ private fun InAppMediaPlayerDialog(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(8.dp))
+                    TextButton(onClick = { shareMediaItem(context, item) }) {
+                        Text("📤 BAGIKAN", color = Color(0xFFB39DDB), fontWeight = FontWeight.Bold)
+                    }
                     TextButton(onClick = onDismiss) {
                         Text("TUTUP ✕", color = Color.White, fontWeight = FontWeight.Bold)
                     }
@@ -1106,7 +1419,7 @@ fun SettingsScreen(
                         runCatching {
                             val intent = Intent(
                                 Intent.ACTION_VIEW,
-                                Uri.parse("https://github.com/Dintol/SoftRun")
+                                Uri.parse("https://github.com/khoirudin")
                             )
                             context.startActivity(intent)
                         }
