@@ -27,7 +27,7 @@ jobs:
           gradle-version: 8.9
 
       - name: Build Debug APK
-        run: gradle assembleDebug
+        run: gradle assembleDebug --stacktrace --info
 
       - name: Upload SoftRun APK
         uses: actions/upload-artifact@v4
