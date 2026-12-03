@@ -459,12 +459,14 @@ object InstagramResolver {
     private const val WEB_UA =
         "Mozilla/5.0 (Linux; Android 13; SM-G998B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
+    private const val IG_APP_ID = "936619743392459"
+
     suspend fun resolve(targetUrl: String): Result<MediaPreview> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanTarget = targetUrl.trim()
             val shortcode = extractShortcode(cleanTarget)
 
-            // 1. Try public Instagram web/embed/graphql endpoints directly
+            // 1. Try public Instagram embed/info/graphql/page endpoints directly
             if (!shortcode.isNullOrBlank()) {
                 val directPreview = resolveViaShortcodeEndpoints(cleanTarget, shortcode)
                 if (directPreview != null && directPreview.options.isNotEmpty()) {
@@ -494,23 +496,42 @@ object InstagramResolver {
         return null
     }
 
+    private fun shortcodeToMediaId(shortcode: String): Long? {
+        val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        var id = 0L
+        for (ch in shortcode) {
+            val idx = alphabet.indexOf(ch)
+            if (idx < 0) return null
+            id = id * 64L + idx.toLong()
+        }
+        return if (id > 0L) id else null
+    }
+
     private fun resolveViaShortcodeEndpoints(cleanTarget: String, shortcode: String): MediaPreview? {
-        val candidateUrls = listOf(
-            "https://www.instagram.com/p/$shortcode/embed/captioned/",
-            "https://www.instagram.com/reel/$shortcode/embed/",
-            "https://www.instagram.com/p/$shortcode/?__a=1&__d=dis"
-        )
+        val mediaId = shortcodeToMediaId(shortcode)
+        val candidateUrls = buildList {
+            add("https://www.instagram.com/p/$shortcode/embed/captioned/")
+            add("https://www.instagram.com/reel/$shortcode/embed/")
+            add("https://www.instagram.com/p/$shortcode/")
+            add("https://www.instagram.com/p/$shortcode/?__a=1&__d=dis")
+            if (mediaId != null) {
+                add("https://i.instagram.com/api/v1/media/$mediaId/info/")
+            }
+        }
 
         for (endpoint in candidateUrls) {
+            val useMobileApi = endpoint.startsWith("https://i.instagram.com/")
             val parsed = runCatching {
                 val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
                     instanceFollowRedirects = true
                     connectTimeout = 12_000
                     readTimeout = 15_000
-                    setRequestProperty("User-Agent", WEB_UA)
+                    setRequestProperty("User-Agent", if (useMobileApi) MOBILE_UA else WEB_UA)
+                    setRequestProperty("X-IG-App-ID", IG_APP_ID)
                     setRequestProperty("Accept", "text/html,application/json,*/*")
                     setRequestProperty("Accept-Language", "en-US,en;q=0.9,id;q=0.8")
+                    setRequestProperty("Referer", "https://www.instagram.com/")
                 }
                 try {
                     if (conn.responseCode !in 200..299) return@runCatching null
@@ -525,22 +546,33 @@ object InstagramResolver {
                 .replace("""\/""", "/")
                 .replace("""\u0026""", "&")
 
-            val videoRegex = Regex(
-                """https?://[^\s"'<>()\]\\]*(?:cdninstagram\.com|fbcdn\.net)[^\s"'<>()\]\\]*\.mp4[^\s"'<>()\]\\]*""",
-                RegexOption.IGNORE_CASE
-            )
             val videos = LinkedHashSet<String>()
-            videoRegex.findAll(unescaped).forEach { videos.add(it.value.trim()) }
+            val videoPatterns = listOf(
+                Regex("""https?://[^\s"'<>()\]\\]*(?:cdninstagram\.com|fbcdn\.net)[^\s"'<>()\]\\]*\.mp4[^\s"'<>()\]\\]*""", RegexOption.IGNORE_CASE),
+                Regex(""""video_url"\s*:\s*"(https?://[^"]+)"""", RegexOption.IGNORE_CASE),
+                Regex(""""url"\s*:\s*"(https?://[^"]*(?:cdninstagram\.com|fbcdn\.net)[^"]*\.mp4[^"]*)"""", RegexOption.IGNORE_CASE)
+            )
+            for (pat in videoPatterns) {
+                pat.findAll(unescaped).forEach { m ->
+                    val candidate = if (m.groupValues.size > 1 && m.groupValues[1].isNotBlank()) m.groupValues[1] else m.value
+                    val cleaned = candidate.trim().trimEnd('\\', '"', '\'', ',', ']')
+                    if (cleaned.startsWith("http")) videos.add(cleaned)
+                }
+            }
 
             if (videos.isNotEmpty()) {
-                val thumb = Regex("""<img[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+                val thumb = Regex("""(?:<img[^>]+src=["']|"display_url"\s*:\s*"|"thumbnail_src"\s*:\s*")(https?://[^"']+)""", RegexOption.IGNORE_CASE)
                     .findAll(unescaped)
                     .map { it.groupValues[1] }
-                    .firstOrNull { !it.contains("logo", true) && !it.contains("icon", true) }
+                    .firstOrNull { u ->
+                        !u.contains("logo", true) &&
+                            !u.contains("icon", true) &&
+                            !u.contains(".mp4", true)
+                    }
 
                 val title = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
                     .find(unescaped)?.groupValues?.getOrNull(1)?.trim()
-                    ?.takeIf { it.isNotBlank() && it.length < 120 }
+                    ?.takeIf { it.isNotBlank() && it.length < 120 && !it.equals("Instagram", true) }
                     ?: "Instagram ($shortcode)"
 
                 val options = videos.take(2).mapIndexed { idx, dlUrl ->
@@ -573,7 +605,8 @@ object InstagramResolver {
         val encoded = URLEncoder.encode(cleanTarget, "UTF-8")
         val endpoints = listOf(
             "https://snapinsta.app/",
-            "https://igram.world/"
+            "https://igram.world/",
+            "https://saveig.app/"
         )
 
         for (site in endpoints) {
