@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
@@ -25,8 +26,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -118,6 +121,85 @@ fun HomeScreen(
     var platform by rememberSaveable { mutableStateOf("") }
     var submitted by rememberSaveable { mutableStateOf(false) }
 
+    if (controller.showServerDialog) {
+        AlertDialog(
+            onDismissRequest = { controller.dismissServerDialog() },
+            containerColor = Color(0xFF141414),
+            shape = RoundedCornerShape(4.dp),
+            modifier = Modifier.border(
+                width = 1.dp,
+                color = Color.White.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(4.dp)
+            ),
+            title = {
+                Text(
+                    text = "PILIH SERVER:",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 2.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            text = {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = TikTokServer.SERVER_1.description,
+                        color = Color(0xFFB8B8B8),
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = TikTokServer.SERVER_2.description,
+                        color = Color(0xFFB8B8B8),
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            },
+            confirmButton = {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, Color.White.copy(alpha = 0.2f))
+                ) {
+                    TextButton(
+                        onClick = { controller.startWithServer(TikTokServer.SERVER_2) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "SERVER 2",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.5.sp
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(48.dp)
+                            .background(Color.White.copy(alpha = 0.2f))
+                    )
+                    TextButton(
+                        onClick = { controller.startWithServer(TikTokServer.SERVER_1) },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text(
+                            text = "SERVER 1",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 1.5.sp
+                        )
+                    }
+                }
+            }
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -132,7 +214,7 @@ fun HomeScreen(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                "All-in-One Media Downloader",
+                "TikTok Media Downloader",
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -146,7 +228,7 @@ fun HomeScreen(
                 fontWeight = FontWeight.Bold
             )
             Text(
-                "Tempel tautan video atau musik di bawah ini.",
+                "Tempel tautan TikTok lalu pilih server unduhan.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
@@ -159,8 +241,8 @@ fun HomeScreen(
                 submitted = false
             },
             modifier = Modifier.fillMaxWidth(),
-            label = { Text("Tautan media") },
-            placeholder = { Text("https://...") },
+            label = { Text("Tautan TikTok") },
+            placeholder = { Text("https://vt.tiktok.com/...") },
             leadingIcon = { Text("🔗") },
             singleLine = true,
             shape = RoundedCornerShape(16.dp)
@@ -192,7 +274,7 @@ fun HomeScreen(
                 ) {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     Text(
-                        "Memuat preview media dan opsi unduhan...",
+                        controller.statusText ?: "Mengambil data dari server TikTok...",
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium
                     )
