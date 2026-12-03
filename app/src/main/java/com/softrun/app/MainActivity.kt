@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import java.io.InputStream
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -995,7 +996,7 @@ private fun InAppMediaPlayerDialog(
                             var photoBmp by remember(mediaUri) { mutableStateOf<Bitmap?>(null) }
                             LaunchedEffect(mediaUri) {
                                 photoBmp = runCatching {
-                                    context.contentResolver.openInputStream(mediaUri)?.use<java.io.InputStream, Bitmap?> { stream ->
+                                    context.contentResolver.openInputStream(mediaUri)?.use<InputStream, Bitmap?> { stream ->
                                         BitmapFactory.decodeStream(stream)
                                     }
                                 }.getOrNull()
@@ -1135,4 +1136,9 @@ fun SettingsScreen(
 
                 Text(
                     "Simple and clean TikTok media downloader interface.",
-                    color = MaterialThe
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
