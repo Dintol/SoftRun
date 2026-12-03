@@ -331,15 +331,15 @@ object TikTokResolver {
     fun extractDirectMediaUrls(html: String, baseUrl: String = ""): List<String> {
         val unescaped = html
             .replace("&amp;", "&")
-            .replace("\\/", "/")
-            .replace("\\u0026", "&")
+            .replace("\/", "/")
+            .replace("\u0026", "&")
 
         val attrRegex = Regex(
             """(?:href|src|data-url|data-download|data-href|data-video|url)\s*[:=]\s*["'](https?://[^"']+)["']""",
             RegexOption.IGNORE_CASE
         )
         val rawMediaRegex = Regex(
-            """https?://[^\s"'<>()\\]+\.(?:mp4|mp3|m4a|webm)(?:\?[^\s"'<>()\\]*)?""",
+            """https?://[^\s"'<>()\]+\.(?:mp4|mp3|m4a|webm)(?:\?[^\s"'<>()\]*)?""",
             RegexOption.IGNORE_CASE
         )
 
@@ -375,7 +375,7 @@ object TikTokResolver {
     }
 
     private fun extractThumbnail(html: String, baseUrl: String): String? {
-        val unescaped = html.replace("&amp;", "&").replace("\\/", "/")
+        val unescaped = html.replace("&amp;", "&").replace("\/", "/")
         val imgRegex = Regex("""<img[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
         return imgRegex.findAll(unescaped)
             .map { it.groupValues[1] }
@@ -445,32 +445,107 @@ object TikTokResolver {
 
 object YouTubeResolver {
 
+    private data class InnerTubeClient(
+        val name: String,
+        val version: String,
+        val userAgent: String,
+        val deviceMake: String? = null,
+        val deviceModel: String? = null,
+        val osName: String? = null,
+        val osVersion: String? = null,
+        val androidSdk: Int? = null,
+        val thirdPartyEmbedUrl: String? = null
+    )
+
+    private val innerTubeClients = listOf(
+        InnerTubeClient(
+            name = "ANDROID_VR",
+            version = "1.60.19",
+            userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+            deviceMake = "Oculus",
+            deviceModel = "Quest 3",
+            osName = "Android",
+            osVersion = "12L",
+            androidSdk = 32
+        ),
+        InnerTubeClient(
+            name = "IOS",
+            version = "20.10.4",
+            userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+            deviceMake = "Apple",
+            deviceModel = "iPhone16,2",
+            osName = "iPhone",
+            osVersion = "18.3.2.22D82"
+        ),
+        InnerTubeClient(
+            name = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+            version = "2.0",
+            userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            thirdPartyEmbedUrl = "https://www.youtube.com/"
+        ),
+        InnerTubeClient(
+            name = "ANDROID_TESTSUITE",
+            version = "1.9",
+            userAgent = "com.google.android.youtube/1.9 (Linux; U; Android 11) gzip",
+            osName = "Android",
+            osVersion = "11",
+            androidSdk = 30
+        )
+    )
+
     suspend fun resolve(targetUrl: String, platform: String): Result<MediaPreview> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanTarget = targetUrl.trim()
             val normalizedVideoUrl = normalizeYouTubeUrl(cleanTarget)
             val videoId = extractVideoId(normalizedVideoUrl)
+            require(!videoId.isNullOrBlank()) {
+                "ID video YouTube tidak ditemukan pada tautan tersebut."
+            }
+
             val isMusic = platform == "YouTube Music" || cleanTarget.contains("music.youtube.com", ignoreCase = true)
             val effectivePlatform = if (isMusic) "YouTube Music" else "YouTube"
 
             val meta = fetchOEmbedMeta(normalizedVideoUrl, videoId)
-            val title = meta.first ?: if (isMusic) "YouTube Music Track" else "YouTube Video"
-            val thumb = meta.second ?: videoId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+            var title = meta.first ?: if (isMusic) "YouTube Music Track" else "YouTube Video"
+            val thumb = meta.second ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            var durationLabel: String? = null
+            var lastReason: String? = null
 
-            // 1. Coba provider Ytmp3.gg (media.ytmp3.gg) & Ytmp3.gl (ytmp3.gl) sesuai daftar provider
-            val providerOptions = resolveViaYtmp3Providers(normalizedVideoUrl, videoId, isMusic)
+            val options = mutableListOf<MediaOption>()
 
-            // 2. Fallback ke InnerTube Android player client untuk mengambil direct stream URL (MP4 / Audio)
-            val options = if (providerOptions.isNotEmpty()) {
-                providerOptions
-            } else if (!videoId.isNullOrBlank()) {
-                resolveViaInnerTube(videoId, isMusic)
-            } else {
-                emptyList()
+            // 1. Multi-client InnerTube (ANDROID_VR, IOS, TVHTML5_SIMPLY_EMBEDDED_PLAYER, ANDROID_TESTSUITE)
+            for (client in innerTubeClients) {
+                val res = resolveViaInnerTubeClient(videoId, isMusic, client)
+                if (!res.title.isNullOrBlank() && title.startsWith("YouTube ")) {
+                    title = res.title
+                }
+                if (!res.durationLabel.isNullOrBlank()) {
+                    durationLabel = res.durationLabel
+                }
+                if (!res.errorReason.isNullOrBlank()) {
+                    lastReason = res.errorReason
+                }
+                if (res.options.isNotEmpty()) {
+                    options.addAll(res.options)
+                    break
+                }
+            }
+
+            // 2. Fallback ke Piped / Invidious public API instances jika semua client InnerTube menolak
+            if (options.isEmpty()) {
+                val fallbackRes = resolveViaPublicInstances(videoId, isMusic)
+                if (!fallbackRes.title.isNullOrBlank() && title.startsWith("YouTube ")) {
+                    title = fallbackRes.title
+                }
+                if (!fallbackRes.durationLabel.isNullOrBlank() && durationLabel == null) {
+                    durationLabel = fallbackRes.durationLabel
+                }
+                options.addAll(fallbackRes.options)
             }
 
             require(options.isNotEmpty()) {
-                "Tautan unduhan ${effectivePlatform} tidak tersedia atau video dibatasi."
+                val detail = lastReason?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                "Tautan unduhan $effectivePlatform tidak tersedia$detail."
             }
 
             MediaPreview(
@@ -478,11 +553,18 @@ object YouTubeResolver {
                 platform = effectivePlatform,
                 title = title,
                 thumbnailUrl = thumb,
-                durationLabel = if (isMusic) "ytmp3.gg | Audio/MV" else "ytmp3.gg | MP4/MP3",
+                durationLabel = durationLabel ?: if (isMusic) "Audio HQ | MV" else "MP4 | Audio",
                 options = options
             )
         }
     }
+
+    private data class YouTubeResolveAttempt(
+        val options: List<MediaOption> = emptyList(),
+        val title: String? = null,
+        val durationLabel: String? = null,
+        val errorReason: String? = null
+    )
 
     fun normalizeYouTubeUrl(rawUrl: String): String {
         val id = extractVideoId(rawUrl) ?: return rawUrl
@@ -510,14 +592,14 @@ object YouTubeResolver {
         return null
     }
 
-    private fun fetchOEmbedMeta(watchUrl: String, videoId: String?): Pair<String?, String?> {
+    private fun fetchOEmbedMeta(watchUrl: String, videoId: String): Pair<String?, String?> {
         return runCatching {
             val encoded = URLEncoder.encode(watchUrl, "UTF-8")
             val oembedUrl = "https://www.youtube.com/oembed?url=$encoded&format=json"
             val conn = (URL(oembedUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = 10_000
-                readTimeout = 12_000
+                connectTimeout = 8_000
+                readTimeout = 10_000
                 setRequestProperty("User-Agent", "Mozilla/5.0")
             }
             try {
@@ -526,151 +608,87 @@ object YouTubeResolver {
                     val json = JSONObject(body)
                     val title = json.optString("title").trim().takeIf { it.isNotBlank() }
                     val thumb = json.optString("thumbnail_url").trim().takeIf { it.isNotBlank() }
-                        ?: videoId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+                        ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
                     title to thumb
                 } else {
-                    null to videoId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+                    null to "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
                 }
             } finally {
                 conn.disconnect()
             }
-        }.getOrDefault(null to videoId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" })
+        }.getOrDefault(null to "https://i.ytimg.com/vi/$videoId/hqdefault.jpg")
     }
 
-    private fun resolveViaYtmp3Providers(
-        watchUrl: String,
-        videoId: String?,
-        isMusic: Boolean
-    ): List<MediaOption> {
-        val encoded = URLEncoder.encode(watchUrl, "UTF-8")
-        val endpoints = listOf(
-            "https://media.ytmp3.gg/api/convert" to "ytmp3.gg",
-            "https://ytmp3.gl/api/convert" to "ytmp3.gl"
-        )
-
-        val collected = mutableListOf<MediaOption>()
-
-        for ((endpoint, providerName) in endpoints) {
-            val foundForProvider = runCatching {
-                val list = mutableListOf<MediaOption>()
-                val formats = if (isMusic) listOf("mp3", "mp4") else listOf("mp4", "mp3")
-                for (fmtStr in formats) {
-                    val payload = JSONObject().apply {
-                        put("url", watchUrl)
-                        if (!videoId.isNullOrBlank()) put("id", videoId)
-                        put("format", fmtStr)
-                    }.toString()
-
-                    val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        doOutput = true
-                        instanceFollowRedirects = true
-                        connectTimeout = 12_000
-                        readTimeout = 18_000
-                        setRequestProperty("Content-Type", "application/json")
-                        setRequestProperty("Accept", "application/json, text/plain, */*")
-                        setRequestProperty(
-                            "User-Agent",
-                            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
-                        )
-                        setRequestProperty("Referer", "https://$providerName/")
-                    }
-                    try {
-                        conn.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
-                        if (conn.responseCode in 200..299) {
-                            val resp = conn.inputStream.bufferedReader().use { it.readText() }
-                            val direct = extractDownloadFromProviderResponse(resp, "https://$providerName")
-                            if (!direct.isNullOrBlank()) {
-                                val isAudio = fmtStr == "mp3"
-                                list.add(
-                                    MediaOption(
-                                        id = "yt-$providerName-$fmtStr",
-                                        label = if (isAudio) "Audio MP3" else "Video MP4",
-                                        quality = if (isAudio) "MP3" else "720p",
-                                        format = if (isAudio) MediaFormat.MP3 else MediaFormat.MP4,
-                                        downloadUrl = direct,
-                                        sizeLabel = providerName
-                                    )
-                                )
-                            }
-                        }
-                    } finally {
-                        conn.disconnect()
-                    }
-                }
-                list
-            }.getOrDefault(emptyList())
-
-            if (foundForProvider.isNotEmpty()) {
-                collected.addAll(foundForProvider)
-                break
-            }
-        }
-
-        return if (isMusic) {
-            collected.sortedBy { if (it.format == MediaFormat.MP3) 0 else 1 }
-        } else {
-            collected
-        }
-    }
-
-    private fun extractDownloadFromProviderResponse(body: String, baseHost: String): String? {
-        val trimmed = body.trim()
-        if (trimmed.startsWith("{")) {
-            val json = runCatching { JSONObject(trimmed) }.getOrNull()
-            if (json != null) {
-                val keys = listOf("url", "downloadUrl", "download_url", "link", "file", "dlink")
-                for (k in keys) {
-                    val v = json.optString(k).trim()
-                    if (v.startsWith("http://") || v.startsWith("https://")) return v
-                    if (v.startsWith("/")) return "$baseHost$v"
-                }
-                val dataObj = json.optJSONObject("data")
-                if (dataObj != null) {
-                    for (k in keys) {
-                        val v = dataObj.optString(k).trim()
-                        if (v.startsWith("http://") || v.startsWith("https://")) return v
-                    }
-                }
-            }
-        }
-        return TikTokResolver.extractDirectMediaUrls(trimmed, baseHost).firstOrNull()
-    }
-
-    private fun resolveViaInnerTube(videoId: String, isMusic: Boolean): List<MediaOption> {
+    private fun resolveViaInnerTubeClient(
+        videoId: String,
+        isMusic: Boolean,
+        client: InnerTubeClient
+    ): YouTubeResolveAttempt {
         return runCatching {
             val apiUrl = "https://www.youtube.com/youtubei/v1/player?prettyPrint=false"
+            val clientObj = JSONObject().apply {
+                put("clientName", client.name)
+                put("clientVersion", client.version)
+                put("hl", "id")
+                put("gl", "ID")
+                client.deviceMake?.let { put("deviceMake", it) }
+                client.deviceModel?.let { put("deviceModel", it) }
+                client.osName?.let { put("osName", it) }
+                client.osVersion?.let { put("osVersion", it) }
+                client.androidSdk?.let { put("androidSdkVersion", it) }
+            }
+            val contextObj = JSONObject().apply {
+                put("client", clientObj)
+                if (!client.thirdPartyEmbedUrl.isNullOrBlank()) {
+                    put("thirdParty", JSONObject().put("embedUrl", client.thirdPartyEmbedUrl))
+                }
+            }
             val reqJson = JSONObject().apply {
                 put("videoId", videoId)
-                put(
-                    "context",
-                    JSONObject().put(
-                        "client",
-                        JSONObject().apply {
-                            put("clientName", "ANDROID")
-                            put("clientVersion", "19.09.37")
-                            put("androidSdkVersion", 30)
-                            put("hl", "id")
-                            put("gl", "ID")
-                        }
-                    )
-                )
+                put("contentCheckOk", true)
+                put("racyCheckOk", true)
+                put("context", contextObj)
             }.toString()
 
             val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 doOutput = true
-                connectTimeout = 15_000
-                readTimeout = 20_000
+                connectTimeout = 12_000
+                readTimeout = 18_000
                 setRequestProperty("Content-Type", "application/json")
-                setRequestProperty("User-Agent", "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip")
+                setRequestProperty("User-Agent", client.userAgent)
+                setRequestProperty("X-YouTube-Client-Name", if (client.name == "IOS") "5" else "3")
+                setRequestProperty("X-YouTube-Client-Version", client.version)
             }
             try {
                 conn.outputStream.use { it.write(reqJson.toByteArray(Charsets.UTF_8)) }
-                if (conn.responseCode !in 200..299) return@runCatching emptyList()
+                if (conn.responseCode !in 200..299) {
+                    return@runCatching YouTubeResolveAttempt(errorReason = "HTTP ${conn.responseCode}")
+                }
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
                 val root = JSONObject(body)
-                val streamingData = root.optJSONObject("streamingData") ?: return@runCatching emptyList()
+
+                val playability = root.optJSONObject("playabilityStatus")
+                val status = playability?.optString("status").orEmpty()
+                val reason = playability?.optString("reason").orEmpty()
+
+                val videoDetails = root.optJSONObject("videoDetails")
+                val detailTitle = videoDetails?.optString("title")?.trim()?.takeIf { it.isNotBlank() }
+                val lenSec = videoDetails?.optString("lengthSeconds")?.toIntOrNull() ?: 0
+                val durStr = if (lenSec > 0) {
+                    val m = lenSec / 60
+                    val s = lenSec % 60
+                    String.format("%d:%02d", m, s)
+                } else {
+                    null
+                }
+
+                val streamingData = root.optJSONObject("streamingData")
+                    ?: return@runCatching YouTubeResolveAttempt(
+                        title = detailTitle,
+                        durationLabel = durStr,
+                        errorReason = reason.ifBlank { status.ifBlank { "streamingData kosong" } }
+                    )
 
                 val videoOptions = mutableListOf<MediaOption>()
                 val audioOptions = mutableListOf<MediaOption>()
@@ -687,7 +705,7 @@ object YouTubeResolver {
                             val sizeMb = contentLen?.let { String.format("%.1f MB", it / (1024.0 * 1024.0)) }
                             videoOptions.add(
                                 MediaOption(
-                                    id = "yt-mp4-$qLabel-$i",
+                                    id = "yt-${client.name}-mp4-$qLabel-$i",
                                     label = "$qLabel MP4",
                                     quality = qLabel,
                                     format = MediaFormat.MP4,
@@ -705,18 +723,20 @@ object YouTubeResolver {
                         val f = adaptive.optJSONObject(i) ?: continue
                         val url = f.optString("url").trim()
                         val mime = f.optString("mimeType").lowercase()
-                        if (url.startsWith("http") && mime.startsWith("audio/")) {
+                        if (url.startsWith("http") && (mime.contains("audio/mp4") || mime.startsWith("audio/"))) {
+                            val isM4a = mime.contains("audio/mp4")
                             val bitrateKbps = (f.optInt("bitrate", 128_000) / 1000).coerceAtLeast(64)
                             val contentLen = f.optString("contentLength").toLongOrNull()
                             val sizeMb = contentLen?.let { String.format("%.1f MB", it / (1024.0 * 1024.0)) }
+                            val tag = if (isM4a) "M4A" else "Audio"
                             audioOptions.add(
                                 MediaOption(
-                                    id = "yt-aud-$bitrateKbps-$i",
-                                    label = if (isMusic) "Audio HQ (${bitrateKbps}kbps)" else "Audio MP3 (${bitrateKbps}kbps)",
+                                    id = "yt-${client.name}-aud-$bitrateKbps-$i",
+                                    label = if (isMusic) "Audio HQ (${bitrateKbps}kbps)" else "Audio (${bitrateKbps}kbps)",
                                     quality = "${bitrateKbps}kbps",
                                     format = MediaFormat.MP3,
                                     downloadUrl = url,
-                                    sizeLabel = sizeMb ?: "Audio"
+                                    sizeLabel = sizeMb ?: tag
                                 )
                             )
                         }
@@ -726,19 +746,115 @@ object YouTubeResolver {
                 val distinctVideos = videoOptions.distinctBy { it.quality }.sortedByDescending {
                     it.quality.filter(Char::isDigit).toIntOrNull() ?: 0
                 }
-                val bestAudios = audioOptions.sortedByDescending {
-                    it.quality.filter(Char::isDigit).toIntOrNull() ?: 0
-                }.take(if (isMusic) 2 else 1)
+                val sortedAudios = audioOptions.sortedWith(
+                    compareByDescending<MediaOption> { it.sizeLabel == "M4A" || it.downloadUrl.contains("mime=audio%2Fmp4") }
+                        .thenByDescending { it.quality.filter(Char::isDigit).toIntOrNull() ?: 0 }
+                ).distinctBy { it.quality }.take(if (isMusic) 2 else 1)
 
-                if (isMusic) {
-                    bestAudios + distinctVideos.take(2)
+                val combined = if (isMusic) {
+                    sortedAudios + distinctVideos.take(2)
                 } else {
-                    distinctVideos + bestAudios
+                    distinctVideos + sortedAudios
                 }
+
+                YouTubeResolveAttempt(
+                    options = combined,
+                    title = detailTitle,
+                    durationLabel = durStr,
+                    errorReason = reason.ifBlank { status }
+                )
             } finally {
                 conn.disconnect()
             }
-        }.getOrDefault(emptyList())
+        }.getOrElse { err ->
+            YouTubeResolveAttempt(errorReason = err.message)
+        }
+    }
+
+    private fun resolveViaPublicInstances(videoId: String, isMusic: Boolean): YouTubeResolveAttempt {
+        val pipedApis = listOf(
+            "https://pipedapi.kavin.rocks/streams/$videoId",
+            "https://pipedapi.tokhmi.xyz/streams/$videoId",
+            "https://api.piped.private.coffee/streams/$videoId"
+        )
+        for (api in pipedApis) {
+            val attempt = runCatching {
+                val conn = (URL(api).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 8_000
+                    readTimeout = 12_000
+                    setRequestProperty("User-Agent", "Mozilla/5.0")
+                }
+                try {
+                    if (conn.responseCode !in 200..299) return@runCatching null
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val json = JSONObject(body)
+                    val title = json.optString("title").trim().takeIf { it.isNotBlank() }
+                    val durSec = json.optInt("duration", 0)
+                    val durStr = if (durSec > 0) String.format("%d:%02d", durSec / 60, durSec % 60) else null
+
+                    val videos = mutableListOf<MediaOption>()
+                    val audios = mutableListOf<MediaOption>()
+
+                    val vArr = json.optJSONArray("videoStreams")
+                    if (vArr != null) {
+                        for (i in 0 until vArr.length()) {
+                            val v = vArr.optJSONObject(i) ?: continue
+                            val url = v.optString("url").trim()
+                            val videoOnly = v.optBoolean("videoOnly", true)
+                            val mime = v.optString("mimeType").lowercase()
+                            if (url.startsWith("http") && !videoOnly && mime.contains("mp4")) {
+                                val q = v.optString("quality").ifBlank { "720p" }
+                                videos.add(
+                                    MediaOption(
+                                        id = "piped-v-$q-$i",
+                                        label = "$q MP4",
+                                        quality = q,
+                                        format = MediaFormat.MP4,
+                                        downloadUrl = url,
+                                        sizeLabel = "MP4"
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    val aArr = json.optJSONArray("audioStreams")
+                    if (aArr != null) {
+                        for (i in 0 until aArr.length()) {
+                            val a = aArr.optJSONObject(i) ?: continue
+                            val url = a.optString("url").trim()
+                            if (url.startsWith("http")) {
+                                val bitrateKbps = (a.optInt("bitrate", 128_000) / 1000).coerceAtLeast(64)
+                                audios.add(
+                                    MediaOption(
+                                        id = "piped-a-$bitrateKbps-$i",
+                                        label = "Audio (${bitrateKbps}kbps)",
+                                        quality = "${bitrateKbps}kbps",
+                                        format = MediaFormat.MP3,
+                                        downloadUrl = url,
+                                        sizeLabel = "Audio"
+                                    )
+                                )
+                            }
+                        }
+                    }
+
+                    val bestV = videos.distinctBy { it.quality }
+                    val bestA = audios.sortedByDescending { it.quality.filter(Char::isDigit).toIntOrNull() ?: 0 }.take(2)
+                    val opts = if (isMusic) bestA + bestV.take(1) else bestV + bestA.take(1)
+                    if (opts.isEmpty()) return@runCatching null
+                    YouTubeResolveAttempt(options = opts, title = title, durationLabel = durStr)
+                } finally {
+                    conn.disconnect()
+                }
+            }.getOrNull()
+
+            if (attempt != null && attempt.options.isNotEmpty()) {
+                return attempt
+            }
+        }
+        return YouTubeResolveAttempt()
     }
 }
 
@@ -961,7 +1077,7 @@ class SoftRunController(
             setRequestProperty(
                 "User-Agent",
                 if (isGoogleVideo) {
-                    "com.google.android.youtube/19.09.37 (Linux; U; Android 11) gzip"
+                    "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
                 } else {
                     "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
                 }
