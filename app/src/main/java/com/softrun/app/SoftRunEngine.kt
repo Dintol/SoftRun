@@ -358,7 +358,6 @@ class SoftRunController(
     private val context: Context,
     private val scope: CoroutineScope
 ) {
-    // Ganti dengan endpoint API/resolver milikmu jika diperlukan
     private val resolverEndpoint = "https://YOUR_RESOLVER_ENDPOINT/api/resolve"
 
     var isLoading by mutableStateOf(false)
@@ -514,4 +513,5 @@ class SoftRunController(
                             }
                         } ?: error("Gagal menyimpan file ke Pictures/SoftRun")
 
-                        if (writtenBy
+                        if (writtenBytes < 10_240L) {
+                            context.contentResolv
