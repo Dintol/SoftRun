@@ -70,7 +70,7 @@ object SoftRunDetector {
                 lower.contains("tiktok.com/") ||
                 lower.contains("vt.tiktok.com") ||
                 lower.contains("vm.tiktok.com") -> "TikTok"
-            host.contains("instagram.com") -> "Instagram"
+            host.contains("instagram.com") || lower.contains("instagram.com/") -> "Instagram"
             host.contains("music.youtube.com") || lower.contains("music.youtube.com/") -> "YouTube Music"
             host.contains("youtube.com") ||
                 host.contains("youtu.be") ||
@@ -109,10 +109,7 @@ object SoftRunDetector {
                 MediaOption("tt-nowm", "No Watermark MP4", "HD", MediaFormat.MP4, url),
                 MediaOption("tt-mp3", "Audio MP3", "MP3", MediaFormat.MP3, url)
             )
-            "Instagram" -> listOf(
-                MediaOption("ig-hd", "Video / Reel MP4", "HD", MediaFormat.MP4, url),
-                MediaOption("ig-mp3", "Audio MP3", "MP3", MediaFormat.MP3, url)
-            )
+            "Instagram" -> emptyList()
             "YouTube Music" -> listOf(
                 MediaOption("ytm-hq", "Audio HQ MP3", "320kbps", MediaFormat.MP3, url),
                 MediaOption("ytm-std", "Audio MP3", "128kbps", MediaFormat.MP3, url),
@@ -332,8 +329,8 @@ object TikTokResolver {
     fun extractDirectMediaUrls(html: String, baseUrl: String = ""): List<String> {
         val unescaped = html
             .replace("&amp;", "&")
-            .replace("\/", "/")
-            .replace("\u0026", "&")
+            .replace("""\/""", "/")
+            .replace("""\u0026""", "&")
 
         val attrRegex = Regex(
             """(?:href|src|data-url|data-download|data-href|data-video|url)\s*[:=]\s*["'](https?://[^"']+)["']""",
@@ -376,7 +373,7 @@ object TikTokResolver {
     }
 
     private fun extractThumbnail(html: String, baseUrl: String): String? {
-        val unescaped = html.replace("&amp;", "&").replace("\/", "/")
+        val unescaped = html.replace("&amp;", "&").replace("""\/""", "/")
         val imgRegex = Regex("""<img[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
         return imgRegex.findAll(unescaped)
             .map { it.groupValues[1] }
@@ -876,7 +873,7 @@ object SoftRunStorage {
     ): Uri? {
         val resolver = context.contentResolver
         val safeName = fileName
-            .replace(Regex("""[\/:*?"<>|]"""), "_")
+            .replace(Regex("""[\\/:*?"<>|]"""), "_")
             .trim()
             .ifEmpty { "softrun_${System.currentTimeMillis()}" } + ".${format.ext}"
 
@@ -960,6 +957,11 @@ class SoftRunController(
 
         if (!cleanUrl.startsWith("https://") || platform.isBlank()) {
             errorMessage = "Tautan belum dikenali atau formatnya tidak valid."
+            return
+        }
+
+        if (platform == "Instagram") {
+            errorMessage = "Instagram — Coming Soon."
             return
         }
 
