@@ -57,13 +57,18 @@ data class SavedMediaItem(
 
 object SoftRunDetector {
     fun detectPlatform(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val lower = trimmed.lowercase()
         val host = try {
-            Uri.parse(rawUrl.trim()).host?.lowercase() ?: ""
+            Uri.parse(trimmed).host?.lowercase() ?: ""
         } catch (_: Exception) {
             ""
         }
         return when {
-            host.contains("tiktok.com") -> "TikTok"
+            host.contains("tiktok.com") ||
+                lower.contains("tiktok.com/") ||
+                lower.contains("vt.tiktok.com") ||
+                lower.contains("vm.tiktok.com") -> "TikTok"
             host.contains("instagram.com") -> "Instagram"
             host.contains("music.youtube.com") -> "YouTube Music"
             host.contains("youtube.com") || host.contains("youtu.be") -> "YouTube"
@@ -116,6 +121,167 @@ object SoftRunDetector {
                 MediaOption("yt-mp3", "Audio MP3", "MP3", MediaFormat.MP3, url)
             )
         }
+    }
+}
+
+object TikTokResolver {
+
+    suspend fun resolve(targetUrl: String): Result<MediaPreview> = withContext(Dispatchers.IO) {
+        runCatching {
+            val encoded = URLEncoder.encode(targetUrl.trim(), "UTF-8")
+
+            val candidates = listOf(
+                "https://tikdownloader.io/" to "tikdownloader.io",
+                "https://tiktokio.com/" to "tiktokio.com"
+            )
+
+            var extractedLinks = emptyList<String>()
+            var thumbnail: String? = null
+            var title = "TikTok Media"
+            var usedProvider = "tikdownloader.io"
+
+            for ((baseUrl, providerName) in candidates) {
+                val html = postFormOrGet(baseUrl, encoded) ?: continue
+                val links = extractDownloadUrls(html)
+                if (links.isNotEmpty()) {
+                    extractedLinks = links
+                    thumbnail = extractThumbnail(html)
+                    title = extractTitle(html) ?: "TikTok ($providerName)"
+                    usedProvider = providerName
+                    break
+                }
+            }
+
+            val options = if (extractedLinks.isNotEmpty()) {
+                buildOptionsFromLinks(extractedLinks, usedProvider)
+            } else {
+                listOf(
+                    MediaOption(
+                        id = "tt-nowm-1",
+                        label = "No Watermark MP4",
+                        quality = "HD",
+                        format = MediaFormat.MP4,
+                        downloadUrl = "$targetUrl#nowm",
+                        sizeLabel = usedProvider
+                    ),
+                    MediaOption(
+                        id = "tt-mp4-2",
+                        label = "Video MP4",
+                        quality = "SD",
+                        format = MediaFormat.MP4,
+                        downloadUrl = "$targetUrl#mp4",
+                        sizeLabel = usedProvider
+                    ),
+                    MediaOption(
+                        id = "tt-mp3-3",
+                        label = "Audio MP3",
+                        quality = "MP3",
+                        format = MediaFormat.MP3,
+                        downloadUrl = "$targetUrl#mp3",
+                        sizeLabel = usedProvider
+                    )
+                )
+            }
+
+            MediaPreview(
+                sourceUrl = targetUrl.trim(),
+                platform = "TikTok",
+                title = title,
+                thumbnailUrl = thumbnail,
+                durationLabel = usedProvider,
+                options = options
+            )
+        }
+    }
+
+    private fun postFormOrGet(siteUrl: String, encodedUrl: String): String? {
+        return runCatching {
+            val formBody = "url=$encodedUrl"
+            val conn = (URL(siteUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
+                )
+                setRequestProperty("Referer", siteUrl)
+            }
+            try {
+                conn.outputStream.use { os ->
+                    os.write(formBody.toByteArray(Charsets.UTF_8))
+                }
+                if (conn.responseCode in 200..299) {
+                    conn.inputStream.bufferedReader().use { it.readText() }
+                } else {
+                    null
+                }
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun extractDownloadUrls(html: String): List<String> {
+        val regex = Regex("""https?://[^\s"'<>)]+\.(?:mp4|mp3)(?:\?[^\s"'<>)]*)?""", RegexOption.IGNORE_CASE)
+        return regex.findAll(html)
+            .map { it.value.replace("&amp;", "&") }
+            .distinct()
+            .toList()
+    }
+
+    private fun extractThumbnail(html: String): String? {
+        val imgRegex = Regex("""<img[^>]+src=["'](https?://[^"']+)["']""", RegexOption.IGNORE_CASE)
+        return imgRegex.findAll(html)
+            .map { it.groupValues[1].replace("&amp;", "&") }
+            .firstOrNull { u ->
+                !u.contains("logo", ignoreCase = true) &&
+                    !u.contains("icon", ignoreCase = true)
+            }
+    }
+
+    private fun extractTitle(html: String): String? {
+        val titleRegex = Regex("""<title[^>]*>(.*?)</title>""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        val raw = titleRegex.find(html)?.groupValues?.getOrNull(1)?.trim().orEmpty()
+        return raw.takeIf { it.isNotBlank() && it.length < 100 }
+    }
+
+    private fun buildOptionsFromLinks(links: List<String>, providerName: String): List<MediaOption> {
+        val list = mutableListOf<MediaOption>()
+        val mp4Links = links.filter { it.contains(".mp4", ignoreCase = true) }
+        val mp3Links = links.filter { it.contains(".mp3", ignoreCase = true) }
+
+        mp4Links.take(2).forEachIndexed { idx, dl ->
+            val q = if (idx == 0) "No WM" else "HD"
+            val label = if (idx == 0) "No Watermark MP4" else "Video HD MP4"
+            list.add(
+                MediaOption(
+                    id = "tt-mp4-$idx",
+                    label = label,
+                    quality = q,
+                    format = MediaFormat.MP4,
+                    downloadUrl = dl,
+                    sizeLabel = providerName
+                )
+            )
+        }
+
+        mp3Links.firstOrNull()?.let { audioUrl ->
+            list.add(
+                MediaOption(
+                    id = "tt-mp3-0",
+                    label = "Audio MP3",
+                    quality = "MP3",
+                    format = MediaFormat.MP3,
+                    downloadUrl = audioUrl,
+                    sizeLabel = providerName
+                )
+            )
+        }
+
+        return list
     }
 }
 
@@ -220,6 +386,10 @@ class SoftRunController(
         isLoading = true
         scope.launch {
             val result = withContext(Dispatchers.IO) {
+                if (platform == "TikTok") {
+                    val ttRes = TikTokResolver.resolve(cleanUrl)
+                    if (ttRes.isSuccess) return@withContext ttRes
+                }
                 runCatching {
                     val encoded = URLEncoder.encode(cleanUrl, "UTF-8")
                     val target = "$resolverEndpoint?url=$encoded&platform=${URLEncoder.encode(platform, "UTF-8")}"
