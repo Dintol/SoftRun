@@ -1,11 +1,16 @@
-
 package com.softrun.app
 
-import android.net.Uri
+import android.graphics.Bitmap
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -14,8 +19,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 class MainActivity : ComponentActivity() {
@@ -31,6 +41,10 @@ class MainActivity : ComponentActivity() {
 fun SoftRunApp() {
     var darkMode by rememberSaveable { mutableStateOf(true) }
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val controller = remember { SoftRunController(context.applicationContext, scope) }
 
     val colors = if (darkMode) {
         darkColorScheme(
@@ -77,8 +91,14 @@ fun SoftRunApp() {
             }
         ) { padding ->
             when (selectedTab) {
-                0 -> HomeScreen(Modifier.padding(padding))
-                1 -> GalleryScreen(Modifier.padding(padding))
+                0 -> HomeScreen(
+                    controller = controller,
+                    modifier = Modifier.padding(padding)
+                )
+                1 -> GalleryScreen(
+                    items = controller.savedItems,
+                    modifier = Modifier.padding(padding)
+                )
                 2 -> SettingsScreen(
                     darkMode = darkMode,
                     onDarkModeChange = { darkMode = it },
@@ -90,11 +110,13 @@ fun SoftRunApp() {
 }
 
 @Composable
-fun HomeScreen(modifier: Modifier = Modifier) {
+fun HomeScreen(
+    controller: SoftRunController,
+    modifier: Modifier = Modifier
+) {
     var link by rememberSaveable { mutableStateOf("") }
     var platform by rememberSaveable { mutableStateOf("") }
-    var processed by rememberSaveable { mutableStateOf(false) }
-    var quality by rememberSaveable { mutableStateOf("720p") }
+    var submitted by rememberSaveable { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -133,7 +155,8 @@ fun HomeScreen(modifier: Modifier = Modifier) {
             value = link,
             onValueChange = {
                 link = it
-                processed = false
+                platform = SoftRunDetector.detectPlatform(it)
+                submitted = false
             },
             modifier = Modifier.fillMaxWidth(),
             label = { Text("Tautan media") },
@@ -145,22 +168,10 @@ fun HomeScreen(modifier: Modifier = Modifier) {
 
         Button(
             onClick = {
-                val host = try {
-                    Uri.parse(link.trim()).host ?: ""
-                } catch (e: Exception) {
-                    ""
-                }
-
-                platform = when {
-                    host.contains("tiktok.com") -> "TikTok"
-                    host.contains("instagram.com") -> "Instagram"
-                    host.contains("youtube.com") ||
-                    host.contains("youtu.be") -> "YouTube"
-                    else -> ""
-                }
-
-                processed = link.trim().startsWith("https://") &&
-                    platform.isNotEmpty()
+                val detected = SoftRunDetector.detectPlatform(link)
+                platform = detected
+                submitted = true
+                controller.processLink(link, detected)
             },
             modifier = Modifier
                 .fillMaxWidth()
@@ -170,7 +181,26 @@ fun HomeScreen(modifier: Modifier = Modifier) {
             Text("PROSES LINK", fontWeight = FontWeight.Bold)
         }
 
-        if (processed) {
+        // Card preview + opsi di bawah tombol PROSES LINK
+        if (controller.isLoading) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(
+                        "Memuat preview media dan opsi unduhan...",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+            }
+        } else if (controller.preview != null) {
+            val preview = controller.preview!!
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(18.dp)
@@ -180,42 +210,135 @@ fun HomeScreen(modifier: Modifier = Modifier) {
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
-                        "Hasil Deteksi",
+                        "Preview Media",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
 
-                    Text("Platform: $platform")
-                    Text("Tautan berhasil dikenali.")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        PreviewThumbnail(
+                            imageUrl = preview.thumbnailUrl,
+                            loadBitmap = controller::loadBitmap,
+                            modifier = Modifier
+                                .size(width = 128.dp, height = 78.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                preview.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            val meta = listOfNotNull(
+                                preview.platform.ifBlank { null },
+                                preview.durationLabel
+                            ).joinToString(" • ")
+                            if (meta.isNotBlank()) {
+                                Text(
+                                    meta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
 
                     HorizontalDivider()
 
                     Text(
-                        "Resolusi Video",
-                        style = MaterialTheme.typography.titleMedium
+                        "Pilih Resolusi / Format",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
                     )
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("1080p", "720p", "480p").forEach {
-                            FilterChip(
-                                selected = quality == it,
-                                onClick = { quality = it },
-                                label = { Text(it) }
-                            )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(preview.options, key = { it.id }) { option ->
+                            val isSelected = option.id == controller.selectedOption?.id
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    }
+                                ),
+                                modifier = Modifier.clickable { controller.selectOption(option) }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                ) {
+                                    Text(
+                                        option.label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                    option.sizeLabel?.let { size ->
+                                        Text(
+                                            size,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
-                    Text("Format video: MP4")
-                    Text("Format audio: MP3")
+                    Button(
+                        onClick = { controller.downloadSelected() },
+                        enabled = controller.selectedOption != null && !controller.isDownloading,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text(
+                            controller.selectedOption?.let { "UNDUH (${it.label})" } ?: "PILIH OPSI",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
 
-                    Text(
-                        "Ini masih tampilan demo. Belum terhubung ke sumber media.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall
-                    )
+                    if (controller.isDownloading) {
+                        LinearProgressIndicator(
+                            progress = { controller.downloadProgress / 100f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            "Mengunduh... ${controller.downloadProgress}%",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+
+                    controller.statusText?.let { msg ->
+                        Text(
+                            msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
-        } else if (link.isNotBlank()) {
+        } else if (submitted && controller.errorMessage != null) {
+            Text(
+                controller.errorMessage!!,
+                color = MaterialTheme.colorScheme.error
+            )
+        } else if (link.isNotBlank() && platform.isBlank()) {
             Text(
                 "Tautan belum dikenali atau formatnya tidak valid.",
                 color = MaterialTheme.colorScheme.error
@@ -233,38 +356,130 @@ fun HomeScreen(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun GalleryScreen(modifier: Modifier = Modifier) {
+private fun PreviewThumbnail(
+    imageUrl: String?,
+    loadBitmap: suspend (String) -> Bitmap?,
+    modifier: Modifier = Modifier
+) {
+    var bmp by remember(imageUrl) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(imageUrl) {
+        bmp = null
+        if (!imageUrl.isNullOrBlank()) {
+            bmp = loadBitmap(imageUrl)
+        }
+    }
+
+    val currentBmp = bmp
+    if (currentBmp != null) {
+        Image(
+            bitmap = currentBmp.asImageBitmap(),
+            contentDescription = "Preview Media",
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+        )
+    } else {
+        Box(
+            modifier = modifier.background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                "🖼️",
+                style = MaterialTheme.typography.headlineSmall
+            )
+        }
+    }
+}
+
+@Composable
+fun GalleryScreen(
+    items: List<SavedMediaItem>,
+    modifier: Modifier = Modifier
+) {
+    if (items.isEmpty()) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                "⬇️",
+                style = MaterialTheme.typography.displayLarge
+            )
+
+            Spacer(Modifier.height(16.dp))
+
+            Text(
+                "Galeri Download",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold
+            )
+
+            Text(
+                "Hasil download akan muncul di sini.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            Text(
+                "Belum ada file tersimpan.",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+        return
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+            .verticalScroll(rememberScrollState())
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            "⬇️",
-            style = MaterialTheme.typography.displayLarge
-        )
-
-        Spacer(Modifier.height(16.dp))
-
         Text(
             "Galeri Download",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
-
         Text(
-            "Hasil download akan muncul di sini.",
+            "Tersimpan di Pictures/SoftRun",
+            style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
 
-        Spacer(Modifier.height(8.dp))
-
-        Text(
-            "Belum ada file tersimpan.",
-            style = MaterialTheme.typography.bodySmall
-        )
+        items.forEach { item ->
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        if (item.format == MediaFormat.MP3) "🎵" else "🎬",
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            item.title,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            "${item.platform} • ${item.quality} • ${item.format.ext.uppercase()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -335,13 +550,4 @@ fun SettingsScreen(
                     fontWeight = FontWeight.Bold
                 )
 
-                Text("Versi aplikasi: 1.0")
-
-                Text(
-                    "Simple and clean media downloader interface.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
+                Text("Versi aplikasi: 
