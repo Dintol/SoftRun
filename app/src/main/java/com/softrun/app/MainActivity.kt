@@ -236,9 +236,11 @@ fun HomeScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val meta = preview.durationLabel?.let { d ->
-                                preview.platform + " | " + d
-                            } ?: preview.platform
+                            val meta = if (preview.durationLabel != null) {
+                                preview.platform + " | " + preview.durationLabel
+                            } else {
+                                preview.platform
+                            }
                             if (meta.isNotBlank()) {
                                 Text(
                                     meta,
@@ -305,7 +307,11 @@ fun HomeScreen(
                             .height(50.dp),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        val btnLabel = controller.selectedOption?.let { "UNDUH (" + it.label + ")" } ?: "PILIH OPSI"
+                        val btnLabel = if (controller.selectedOption != null) {
+                            "UNDUH (" + controller.selectedOption!!.label + ")"
+                        } else {
+                            "PILIH OPSI"
+                        }
                         Text(btnLabel, fontWeight = FontWeight.Bold)
                     }
 
@@ -550,4 +556,10 @@ fun SettingsScreen(
                 Text("Versi aplikasi: 1.0")
 
                 Text(
-                    "Simple and clean media downloader
+                    "Simple and clean media downloader interface.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
