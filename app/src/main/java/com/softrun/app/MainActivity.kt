@@ -181,7 +181,6 @@ fun HomeScreen(
             Text("PROSES LINK", fontWeight = FontWeight.Bold)
         }
 
-        // Card preview + opsi di bawah tombol PROSES LINK
         if (controller.isLoading) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
@@ -237,10 +236,9 @@ fun HomeScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val meta = listOfNotNull(
-                                preview.platform.ifBlank { null },
-                                preview.durationLabel
-                            ).joinToString(" • ")
+                            val meta = preview.durationLabel?.let { d ->
+                                preview.platform + " | " + d
+                            } ?: preview.platform
                             if (meta.isNotBlank()) {
                                 Text(
                                     meta,
@@ -307,10 +305,8 @@ fun HomeScreen(
                             .height(50.dp),
                         shape = RoundedCornerShape(14.dp)
                     ) {
-                        Text(
-                            controller.selectedOption?.let { "UNDUH (${it.label})" } ?: "PILIH OPSI",
-                            fontWeight = FontWeight.Bold
-                        )
+                        val btnLabel = controller.selectedOption?.let { "UNDUH (" + it.label + ")" } ?: "PILIH OPSI"
+                        Text(btnLabel, fontWeight = FontWeight.Bold)
                     }
 
                     if (controller.isDownloading) {
@@ -319,7 +315,7 @@ fun HomeScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Text(
-                            "Mengunduh... ${controller.downloadProgress}%",
+                            "Mengunduh... " + controller.downloadProgress + "%",
                             style = MaterialTheme.typography.bodySmall
                         )
                     }
@@ -451,7 +447,7 @@ fun GalleryScreen(
         )
 
         items.forEach { item ->
-            val subtitle = item.platform + " - " + item.quality + " - " + item.format.ext.uppercase()
+            val infoLine = item.platform + " - " + item.quality + " - " + item.format.ext.uppercase()
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp)
@@ -473,7 +469,7 @@ fun GalleryScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            subtitle,
+                            infoLine,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -483,6 +479,7 @@ fun GalleryScreen(
         }
     }
 }
+
 @Composable
 fun SettingsScreen(
     darkMode: Boolean,
@@ -550,4 +547,7 @@ fun SettingsScreen(
                     fontWeight = FontWeight.Bold
                 )
 
-                Text("Versi aplikasi: 
+                Text("Versi aplikasi: 1.0")
+
+                Text(
+                    "Simple and clean media downloader
