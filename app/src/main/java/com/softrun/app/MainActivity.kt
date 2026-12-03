@@ -451,6 +451,7 @@ fun GalleryScreen(
         )
 
         items.forEach { item ->
+            val subtitle = item.platform + " - " + item.quality + " - " + item.format.ext.uppercase()
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp)
@@ -472,7 +473,7 @@ fun GalleryScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            "${item.platform} • ${item.quality} • ${item.format.ext.uppercase()}",
+                            subtitle,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -482,7 +483,6 @@ fun GalleryScreen(
         }
     }
 }
-
 @Composable
 fun SettingsScreen(
     darkMode: Boolean,
