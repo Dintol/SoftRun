@@ -1,6 +1,6 @@
 # SoftRun
 
-All-in-One Media Downloader for Android.
+Media Downloader for Android.
 
 ## Features
 - TikTok
@@ -13,4 +13,4 @@ All-in-One Media Downloader for Android.
 
 ## Development
 Built with Kotlin and Jetpack Compose.# SoftRun
-All-in-One Media Downloader for Android
+Media Downloader for Android
