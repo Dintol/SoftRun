@@ -131,6 +131,13 @@ object TikTokResolver {
             val cleanTarget = targetUrl.trim()
             val encoded = URLEncoder.encode(cleanTarget, "UTF-8")
 
+            // 1. Coba TikWM public JSON API (mengembalikan direct play/wmplay/music URL + title + cover)
+            val tikwmPreview = resolveViaTikWm(cleanTarget, encoded)
+            if (tikwmPreview != null && tikwmPreview.options.isNotEmpty()) {
+                return@runCatching tikwmPreview
+            }
+
+            // 2. Fallback ke scraper HTML tikdownloader.io & tiktokio.com dengan filter direct media ketat
             val candidates = listOf(
                 "https://tikdownloader.io/" to "tikdownloader.io",
                 "https://tiktokio.com/" to "tiktokio.com"
@@ -143,7 +150,7 @@ object TikTokResolver {
 
             for ((baseUrl, providerName) in candidates) {
                 val html = postForm(baseUrl, encoded) ?: continue
-                val links = extractDownloadUrls(html, baseUrl)
+                val links = extractDirectMediaUrls(html, baseUrl)
                 if (links.isNotEmpty()) {
                     extractedLinks = links
                     thumbnail = extractThumbnail(html, baseUrl)
@@ -154,7 +161,7 @@ object TikTokResolver {
             }
 
             require(extractedLinks.isNotEmpty()) {
-                "Tautan video/audio TikTok tidak ditemukan dari provider."
+                "Direct link video/audio TikTok tidak ditemukan dari provider."
             }
 
             val options = buildOptionsFromLinks(extractedLinks, usedProvider)
@@ -168,6 +175,124 @@ object TikTokResolver {
                 durationLabel = usedProvider,
                 options = options
             )
+        }
+    }
+
+    private fun resolveViaTikWm(cleanTarget: String, encodedUrl: String): MediaPreview? {
+        return runCatching {
+            val apiUrl = "https://www.tikwm.com/api/?url=$encodedUrl&hd=1"
+            val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                instanceFollowRedirects = true
+                connectTimeout = 15_000
+                readTimeout = 20_000
+                setRequestProperty(
+                    "User-Agent",
+                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
+                )
+                setRequestProperty("Accept", "application/json")
+            }
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching null
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val root = JSONObject(body)
+                if (root.optInt("code", -1) != 0) return@runCatching null
+                val data = root.optJSONObject("data") ?: return@runCatching null
+
+                val rawTitle = data.optString("title").trim()
+                val title = if (rawTitle.isNotBlank()) rawTitle else "TikTok Video"
+                val cover = normalizeMediaUrl(
+                    data.optString("cover").ifBlank { data.optString("origin_cover") },
+                    "https://www.tikwm.com"
+                )
+                val durationSec = data.optInt("duration", 0)
+                val durationLabel = if (durationSec > 0) {
+                    val m = durationSec / 60
+                    val s = durationSec % 60
+                    String.format("%d:%02d", m, s)
+                } else {
+                    "tikwm"
+                }
+
+                val options = mutableListOf<MediaOption>()
+                val hdUrl = normalizeMediaUrl(data.optString("hdplay"), "https://www.tikwm.com")
+                val noWmUrl = normalizeMediaUrl(data.optString("play"), "https://www.tikwm.com")
+                val wmUrl = normalizeMediaUrl(data.optString("wmplay"), "https://www.tikwm.com")
+                val musicUrl = normalizeMediaUrl(data.optString("music"), "https://www.tikwm.com")
+
+                if (!hdUrl.isNullOrBlank()) {
+                    options.add(
+                        MediaOption(
+                            id = "tt-hd-nowm",
+                            label = "HD No Watermark",
+                            quality = "HD",
+                            format = MediaFormat.MP4,
+                            downloadUrl = hdUrl,
+                            sizeLabel = "MP4"
+                        )
+                    )
+                }
+                if (!noWmUrl.isNullOrBlank() && noWmUrl != hdUrl) {
+                    options.add(
+                        MediaOption(
+                            id = "tt-sd-nowm",
+                            label = "No Watermark MP4",
+                            quality = "NoWM",
+                            format = MediaFormat.MP4,
+                            downloadUrl = noWmUrl,
+                            sizeLabel = "MP4"
+                        )
+                    )
+                }
+                if (!wmUrl.isNullOrBlank()) {
+                    options.add(
+                        MediaOption(
+                            id = "tt-wm",
+                            label = "Watermark MP4",
+                            quality = "WM",
+                            format = MediaFormat.MP4,
+                            downloadUrl = wmUrl,
+                            sizeLabel = "MP4"
+                        )
+                    )
+                }
+                if (!musicUrl.isNullOrBlank()) {
+                    options.add(
+                        MediaOption(
+                            id = "tt-mp3",
+                            label = "Audio MP3",
+                            quality = "MP3",
+                            format = MediaFormat.MP3,
+                            downloadUrl = musicUrl,
+                            sizeLabel = "MP3"
+                        )
+                    )
+                }
+
+                if (options.isEmpty()) return@runCatching null
+
+                MediaPreview(
+                    sourceUrl = cleanTarget,
+                    platform = "TikTok",
+                    title = title,
+                    thumbnailUrl = cover,
+                    durationLabel = durationLabel,
+                    options = options
+                )
+            } finally {
+                conn.disconnect()
+            }
+        }.getOrNull()
+    }
+
+    private fun normalizeMediaUrl(raw: String, baseHost: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return null
+        return when {
+            trimmed.startsWith("http://") || trimmed.startsWith("https://") -> trimmed
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("/") -> "$baseHost$trimmed"
+            else -> null
         }
     }
 
@@ -202,32 +327,49 @@ object TikTokResolver {
         }.getOrNull()
     }
 
-    private fun extractDownloadUrls(html: String, baseUrl: String): List<String> {
+    fun extractDirectMediaUrls(html: String, baseUrl: String = ""): List<String> {
         val unescaped = html
             .replace("&amp;", "&")
             .replace("\\/", "/")
             .replace("\\u0026", "&")
 
-        val regex = Regex(
-            """https?://[^\s"'<>()\\]+(?:\.(?:mp4|mp3|m4a|webm)(?:\?[^\s"'<>()\\]*)?|/(?:download|dl|get|video|media|stream)[^\s"'<>()\\]*)""",
+        val attrRegex = Regex(
+            """(?:href|src|data-url|data-download|data-href|data-video|url)\s*[:=]\s*["'](https?://[^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+        val rawMediaRegex = Regex(
+            """https?://[^\s"'<>()\\]+\.(?:mp4|mp3|m4a|webm)(?:\?[^\s"'<>()\\]*)?""",
             RegexOption.IGNORE_CASE
         )
 
-        return regex.findAll(unescaped)
-            .map { it.value.trim().trimEnd(',', ';') }
-            .filter { u ->
-                !u.startsWith("https://tikdownloader.io", ignoreCase = true) &&
-                    !u.startsWith("https://tiktokio.com", ignoreCase = true) &&
-                    !u.contains("logo", ignoreCase = true) &&
-                    !u.contains("icon", ignoreCase = true) &&
-                    !u.contains(".png", ignoreCase = true) &&
-                    !u.contains(".jpg", ignoreCase = true) &&
-                    !u.contains(".jpeg", ignoreCase = true) &&
-                    !u.contains(".webp", ignoreCase = true) &&
-                    u != baseUrl
-            }
-            .distinct()
-            .toList()
+        val candidates = LinkedHashSet<String>()
+        attrRegex.findAll(unescaped).forEach { candidates.add(it.groupValues[1].trim()) }
+        rawMediaRegex.findAll(unescaped).forEach { candidates.add(it.value.trim().trimEnd(',', ';')) }
+
+        return candidates.filter { u ->
+            val lower = u.lowercase()
+            val hasMediaExt = lower.contains(".mp4") ||
+                lower.contains(".mp3") ||
+                lower.contains(".m4a") ||
+                lower.contains(".webm")
+            val isCdnStream = lower.contains("tiktokcdn") ||
+                lower.contains("byteoversea") ||
+                lower.contains("muscdn") ||
+                lower.contains("tikwm.com/video") ||
+                lower.contains("snapcdn")
+            (hasMediaExt || isCdnStream) &&
+                !lower.startsWith("https://tikdownloader.io") &&
+                !lower.startsWith("https://tiktokio.com") &&
+                !lower.contains("logo") &&
+                !lower.contains("icon") &&
+                !lower.contains(".png") &&
+                !lower.contains(".jpg") &&
+                !lower.contains(".jpeg") &&
+                !lower.contains(".webp") &&
+                !lower.contains(".js") &&
+                !lower.contains(".css") &&
+                u != baseUrl
+        }.toList()
     }
 
     private fun extractThumbnail(html: String, baseUrl: String): String? {
@@ -469,59 +611,13 @@ class SoftRunController(
                         "URL unduhan tidak valid."
                     }
 
-                    val conn = (URL(cleanDlUrl).openConnection() as HttpURLConnection).apply {
-                        requestMethod = "GET"
-                        instanceFollowRedirects = true
-                        connectTimeout = 15_000
-                        readTimeout = 30_000
-                        setRequestProperty(
-                            "User-Agent",
-                            "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
-                        )
-                        setRequestProperty("Referer", currentPreview.sourceUrl)
-                    }
-                    try {
-                        if (conn.responseCode !in 200..299) {
-                            error("Gagal mengunduh (HTTP ${conn.responseCode})")
-                        }
-
-                        val contentType = (conn.contentType ?: "").lowercase()
-                        val isNonMedia = contentType.startsWith("text/html") ||
-                            contentType.startsWith("text/plain") ||
-                            contentType.startsWith("application/json")
-                        require(!isNonMedia) {
-                            "Respons bukan file media (${contentType.ifBlank { "unknown" }})."
-                        }
-
-                        val totalLen = conn.contentLengthLong
-                        var writtenBytes = 0L
-
-                        val uri = conn.inputStream.use { input ->
-                            SoftRunStorage.saveToPicturesSoftRun(
-                                context = context,
-                                inputStream = input,
-                                fileName = "${currentPreview.title}_${option.quality}",
-                                format = option.format
-                            ) { bytes ->
-                                writtenBytes = bytes
-                                if (totalLen > 0) {
-                                    val pct = ((bytes * 100) / totalLen).toInt().coerceIn(0, 100)
-                                    scope.launch(Dispatchers.Main) {
-                                        downloadProgress = pct
-                                    }
-                                }
-                            }
-                        } ?: error("Gagal menyimpan file ke Pictures/SoftRun")
-
-                        if (writtenBytes < 10_240L) {
-                            context.contentResolver.delete(uri, null, null)
-                            error("File terlalu kecil ($writtenBytes byte), bukan file media valid.")
-                        }
-
-                        uri.toString()
-                    } finally {
-                        conn.disconnect()
-                    }
+                    downloadMediaFromUrl(
+                        targetUrl = cleanDlUrl,
+                        referer = currentPreview.sourceUrl,
+                        fileName = "${currentPreview.title}_${option.quality}",
+                        format = option.format,
+                        allowHtmlFallback = true
+                    )
                 }
             }
 
@@ -544,6 +640,90 @@ class SoftRunController(
                 statusText = err.message ?: "Unduhan gagal."
             }
             isDownloading = false
+        }
+    }
+
+    private fun downloadMediaFromUrl(
+        targetUrl: String,
+        referer: String,
+        fileName: String,
+        format: MediaFormat,
+        allowHtmlFallback: Boolean
+    ): String {
+        val conn = (URL(targetUrl).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            instanceFollowRedirects = true
+            connectTimeout = 15_000
+            readTimeout = 30_000
+            setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
+            )
+            setRequestProperty("Referer", referer)
+        }
+        try {
+            if (conn.responseCode !in 200..299) {
+                error("Gagal mengunduh (HTTP ${conn.responseCode})")
+            }
+
+            val contentType = (conn.contentType ?: "").lowercase()
+            if (contentType.startsWith("text/html") && allowHtmlFallback) {
+                val htmlBody = conn.inputStream.bufferedReader().use { it.readText() }
+                val directLinks = TikTokResolver.extractDirectMediaUrls(htmlBody, targetUrl)
+                val nextUrl = if (format == MediaFormat.MP3) {
+                    directLinks.firstOrNull { it.contains(".mp3", true) || it.contains(".m4a", true) }
+                        ?: directLinks.firstOrNull()
+                } else {
+                    directLinks.firstOrNull { !it.contains(".mp3", true) && !it.contains(".m4a", true) }
+                        ?: directLinks.firstOrNull()
+                }
+                require(!nextUrl.isNullOrBlank()) {
+                    "Respons bukan file media (${contentType.ifBlank { "text/html" }})."
+                }
+                return downloadMediaFromUrl(
+                    targetUrl = nextUrl,
+                    referer = targetUrl,
+                    fileName = fileName,
+                    format = format,
+                    allowHtmlFallback = false
+                )
+            }
+
+            val isNonMedia = contentType.startsWith("text/html") ||
+                contentType.startsWith("text/plain") ||
+                contentType.startsWith("application/json")
+            require(!isNonMedia) {
+                "Respons bukan file media (${contentType.ifBlank { "unknown" }})."
+            }
+
+            val totalLen = conn.contentLengthLong
+            var writtenBytes = 0L
+
+            val uri = conn.inputStream.use { input ->
+                SoftRunStorage.saveToPicturesSoftRun(
+                    context = context,
+                    inputStream = input,
+                    fileName = fileName,
+                    format = format
+                ) { bytes ->
+                    writtenBytes = bytes
+                    if (totalLen > 0) {
+                        val pct = ((bytes * 100) / totalLen).toInt().coerceIn(0, 100)
+                        scope.launch(Dispatchers.Main) {
+                            downloadProgress = pct
+                        }
+                    }
+                }
+            } ?: error("Gagal menyimpan file ke Pictures/SoftRun")
+
+            if (writtenBytes < 10_240L) {
+                context.contentResolver.delete(uri, null, null)
+                error("File terlalu kecil ($writtenBytes byte), bukan file media valid.")
+            }
+
+            return uri.toString()
+        } finally {
+            conn.disconnect()
         }
     }
 
