@@ -2,6 +2,7 @@ package com.softrun.app
 
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
@@ -994,8 +995,8 @@ private fun InAppMediaPlayerDialog(
                             var photoBmp by remember(mediaUri) { mutableStateOf<Bitmap?>(null) }
                             LaunchedEffect(mediaUri) {
                                 photoBmp = runCatching {
-                                    context.contentResolver.openInputStream(mediaUri)?.use {
-                                        BitmapFactory.decodeStream(it)
+                                    context.contentResolver.openInputStream(mediaUri)?.use<java.io.InputStream, Bitmap?> { stream ->
+                                        BitmapFactory.decodeStream(stream)
                                     }
                                 }.getOrNull()
                             }
@@ -1134,9 +1135,4 @@ fun SettingsScreen(
 
                 Text(
                     "Simple and clean TikTok media downloader interface.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
+                    color = MaterialThe
