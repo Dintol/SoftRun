@@ -1106,7 +1106,7 @@ fun SettingsScreen(
                         runCatching {
                             val intent = Intent(
                                 Intent.ACTION_VIEW,
-                                Uri.parse("https://github.com/khoirudin")
+                                Uri.parse("https://github.com/Dintol/SoftRun")
                             )
                             context.startActivity(intent)
                         }
