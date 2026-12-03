@@ -6,8 +6,7 @@ Tiktok Media Downloader for Android.
 - Foto
 - MP4 Video
 - MP3 Audio
-- Dark and Light Mode
-
+- Player media
 ## Development
 Built with Kotlin and Jetpack Compose.# SoftRun
 Media Downloader for Android
