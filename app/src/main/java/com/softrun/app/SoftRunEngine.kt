@@ -1,9 +1,11 @@
 package com.softrun.app
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
@@ -20,6 +22,9 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 enum class MediaFormat(val ext: String) {
     MP4("mp4"),
@@ -81,7 +86,9 @@ data class SavedMediaItem(
     val platform: String,
     val format: MediaFormat,
     val quality: String,
-    val uriString: String
+    val uriString: String,
+    val dateAddedMillis: Long = System.currentTimeMillis(),
+    val sizeBytes: Long = 0L
 )
 
 object SoftRunDetector {
@@ -559,6 +566,80 @@ object SoftRunStorage {
             throw e
         }
     }
+
+    fun scanSoftRunFolder(context: Context): List<SavedMediaItem> {
+        val resolver = context.contentResolver
+        val results = mutableListOf<SavedMediaItem>()
+
+        data class QuerySpec(val uri: Uri, val format: MediaFormat, val quality: String)
+
+        val specs = listOf(
+            QuerySpec(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), MediaFormat.MP4, "HD"),
+            QuerySpec(MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), MediaFormat.MP3, "MP3"),
+            QuerySpec(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), MediaFormat.PHOTO, "PHOTO")
+        )
+
+        val projection = arrayOf(
+            MediaStore.MediaColumns._ID,
+            MediaStore.MediaColumns.DISPLAY_NAME,
+            MediaStore.MediaColumns.DATE_ADDED,
+            MediaStore.MediaColumns.SIZE,
+            MediaStore.MediaColumns.RELATIVE_PATH
+        )
+
+        for (spec in specs) {
+            runCatching {
+                resolver.query(
+                    spec.uri,
+                    projection,
+                    "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                    arrayOf("%Pictures/SoftRun%"),
+                    "${MediaStore.MediaColumns.DATE_ADDED} DESC"
+                )?.use { cursor ->
+                    val idCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val nameCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                    val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_ADDED)
+                    val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(idCol)
+                        val displayName = cursor.getString(nameCol) ?: "SoftRun Media"
+                        val dateSec = cursor.getLong(dateCol)
+                        val sizeBytes = cursor.getLong(sizeCol)
+                        val contentUri = ContentUris.withAppendedId(spec.uri, id)
+
+                        results.add(
+                            SavedMediaItem(
+                                id = id,
+                                title = displayName.substringBeforeLast("."),
+                                sourceUrl = "",
+                                platform = "TikTok",
+                                format = spec.format,
+                                quality = spec.quality,
+                                uriString = contentUri.toString(),
+                                dateAddedMillis = if (dateSec > 0L) dateSec * 1000L else System.currentTimeMillis(),
+                                sizeBytes = sizeBytes
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        return results.sortedByDescending { it.dateAddedMillis }
+    }
+
+    fun formatDateAndSize(dateMillis: Long, sizeBytes: Long): String {
+        val dateStr = runCatching {
+            SimpleDateFormat("dd MMM yyyy", Locale("id", "ID")).format(Date(dateMillis))
+        }.getOrDefault("")
+        val sizeStr = when {
+            sizeBytes <= 0L -> ""
+            sizeBytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", sizeBytes / (1024.0 * 1024.0))
+            else -> String.format(Locale.US, "%.0f KB", sizeBytes / 1024.0)
+        }
+        return listOf(dateStr, sizeStr).filter { it.isNotBlank() }.joinToString(" · ")
+    }
 }
 
 class SoftRunController(
@@ -596,6 +677,37 @@ class SoftRunController(
         private set
 
     val savedItems = mutableStateListOf<SavedMediaItem>()
+
+    init {
+        refreshGallery()
+    }
+
+    fun refreshGallery() {
+        scope.launch {
+            val scanned = withContext(Dispatchers.IO) {
+                SoftRunStorage.scanSoftRunFolder(context)
+            }
+            if (scanned.isNotEmpty()) {
+                val existingUris = savedItems.map { it.uriString }.toSet()
+                val merged = (savedItems + scanned.filterNot { existingUris.contains(it.uriString) })
+                    .distinctBy { it.uriString }
+                    .sortedByDescending { it.dateAddedMillis }
+                savedItems.clear()
+                savedItems.addAll(merged)
+            }
+        }
+    }
+
+    fun deleteSavedItem(item: SavedMediaItem) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.delete(Uri.parse(item.uriString), null, null)
+                }
+            }
+            savedItems.removeAll { it.uriString == item.uriString }
+        }
+    }
 
     fun processLink(rawUrl: String, platform: String = "TikTok") {
         val cleanUrl = rawUrl.trim()
@@ -666,10 +778,10 @@ class SoftRunController(
                     require(urlsToTry.isNotEmpty()) { "URL unduhan tidak valid." }
 
                     var lastError: Throwable? = null
-                    var savedUri: String? = null
+                    var savedPair: Pair<String, Long>? = null
                     for (candidateUrl in urlsToTry) {
                         try {
-                            savedUri = downloadMediaFromUrl(
+                            savedPair = downloadMediaFromUrl(
                                 targetUrl = candidateUrl,
                                 referer = option.requestReferer ?: currentPreview.sourceUrl,
                                 fileName = "${currentPreview.title}_${option.quality}",
@@ -681,13 +793,14 @@ class SoftRunController(
                             lastError = ex
                         }
                     }
-                    savedUri ?: throw (lastError ?: IllegalStateException("Unduhan gagal."))
+                    savedPair ?: throw (lastError ?: IllegalStateException("Unduhan gagal."))
                 }
             }
 
-            result.onSuccess { uriStr ->
+            result.onSuccess { (uriStr, totalBytes) ->
                 downloadProgress = 100
                 statusText = "Tersimpan di Pictures/SoftRun"
+                savedItems.removeAll { it.uriString == uriStr }
                 savedItems.add(
                     0,
                     SavedMediaItem(
@@ -696,7 +809,9 @@ class SoftRunController(
                         platform = "TikTok",
                         format = option.format,
                         quality = option.quality,
-                        uriString = uriStr
+                        uriString = uriStr,
+                        dateAddedMillis = System.currentTimeMillis(),
+                        sizeBytes = totalBytes
                     )
                 )
             }.onFailure { err ->
@@ -713,7 +828,7 @@ class SoftRunController(
         fileName: String,
         format: MediaFormat,
         customUserAgent: String? = null
-    ): String {
+    ): Pair<String, Long> {
         val effectiveUa = customUserAgent?.takeIf { it.isNotBlank() }
             ?: "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36"
 
@@ -763,7 +878,7 @@ class SoftRunController(
                 error("File terlalu kecil ($writtenBytes byte), bukan file media valid.")
             }
 
-            return uri.toString()
+            return uri.toString() to writtenBytes
         } finally {
             conn.disconnect()
         }
@@ -772,6 +887,30 @@ class SoftRunController(
     suspend fun loadBitmap(url: String): Bitmap? = withContext(Dispatchers.IO) {
         runCatching {
             URL(url).openStream().use { BitmapFactory.decodeStream(it) }
+        }.getOrNull()
+    }
+
+    suspend fun loadLocalThumbnail(item: SavedMediaItem): Bitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            val uri = Uri.parse(item.uriString)
+            when (item.format) {
+                MediaFormat.PHOTO -> {
+                    context.contentResolver.openInputStream(uri)?.use {
+                        BitmapFactory.decodeStream(it)
+                    }
+                }
+                MediaFormat.MP4 -> {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(context, uri)
+                        retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.frameAtTime
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                }
+                MediaFormat.MP3 -> null
+            }
         }.getOrNull()
     }
 }

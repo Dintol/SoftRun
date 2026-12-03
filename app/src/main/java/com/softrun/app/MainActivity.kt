@@ -1,7 +1,12 @@
 package com.softrun.app
 
+import android.content.Intent
 import android.graphics.Bitmap
+import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Bundle
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
@@ -11,8 +16,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -24,12 +33,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -79,7 +92,10 @@ fun SoftRunApp() {
 
                     NavigationBarItem(
                         selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
+                        onClick = {
+                            selectedTab = 1
+                            controller.refreshGallery()
+                        },
                         icon = { Text("🖼️") },
                         label = { Text("Galeri") }
                     )
@@ -99,7 +115,7 @@ fun SoftRunApp() {
                     modifier = Modifier.padding(padding)
                 )
                 1 -> GalleryScreen(
-                    items = controller.savedItems,
+                    controller = controller,
                     modifier = Modifier.padding(padding)
                 )
                 2 -> SettingsScreen(
@@ -120,6 +136,7 @@ fun HomeScreen(
     var link by rememberSaveable { mutableStateOf("") }
     var platform by rememberSaveable { mutableStateOf("") }
     var submitted by rememberSaveable { mutableStateOf(false) }
+    val clipboardManager = LocalClipboardManager.current
 
     if (controller.showServerDialog) {
         AlertDialog(
@@ -244,6 +261,53 @@ fun HomeScreen(
             label = { Text("Tautan TikTok") },
             placeholder = { Text("https://vt.tiktok.com/...") },
             leadingIcon = { Text("🔗") },
+            trailingIcon = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(end = 8.dp)
+                ) {
+                    if (link.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            modifier = Modifier.clickable {
+                                link = ""
+                                platform = ""
+                                submitted = false
+                            }
+                        ) {
+                            Text(
+                                text = "✕",
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.clickable {
+                            val clipText = clipboardManager.getText()?.text?.trim().orEmpty()
+                            if (clipText.isNotEmpty()) {
+                                link = clipText
+                                platform = SoftRunDetector.detectPlatform(clipText)
+                                submitted = false
+                            }
+                        }
+                    ) {
+                        Text(
+                            text = "TEMPEL",
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                        )
+                    }
+                }
+            },
             singleLine = true,
             shape = RoundedCornerShape(16.dp)
         )
@@ -477,90 +541,476 @@ private fun PreviewThumbnail(
 
 @Composable
 fun GalleryScreen(
-    items: List<SavedMediaItem>,
+    controller: SoftRunController,
     modifier: Modifier = Modifier
 ) {
-    if (items.isEmpty()) {
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text(
-                "⬇️",
-                style = MaterialTheme.typography.displayLarge
-            )
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var selectedFilter by rememberSaveable { mutableStateOf("SEMUA") }
+    var sortNewest by rememberSaveable { mutableStateOf(true) }
+    var activePlayerItem by remember { mutableStateOf<SavedMediaItem?>(null) }
+    var itemToDelete by remember { mutableStateOf<SavedMediaItem?>(null) }
 
-            Spacer(Modifier.height(16.dp))
-
-            Text(
-                "Galeri Download",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
-            )
-
-            Text(
-                "Hasil download akan muncul di sini.",
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(Modifier.height(8.dp))
-
-            Text(
-                "Belum ada file tersimpan.",
-                style = MaterialTheme.typography.bodySmall
-            )
+    val filteredItems = remember(controller.savedItems.size, searchQuery, selectedFilter, sortNewest) {
+        val base = controller.savedItems.filter { item ->
+            val matchesQuery = searchQuery.isBlank() ||
+                item.title.contains(searchQuery, ignoreCase = true)
+            val matchesFilter = when (selectedFilter) {
+                "VIDEO" -> item.format == MediaFormat.MP4
+                "AUDIO" -> item.format == MediaFormat.MP3
+                "FOTO" -> item.format == MediaFormat.PHOTO
+                else -> true
+            }
+            matchesQuery && matchesFilter
         }
-        return
+        if (sortNewest) {
+            base.sortedByDescending { it.dateAddedMillis }
+        } else {
+            base.sortedBy { it.dateAddedMillis }
+        }
+    }
+
+    if (activePlayerItem != null) {
+        InAppMediaPlayerDialog(
+            item = activePlayerItem!!,
+            onDismiss = { activePlayerItem = null }
+        )
+    }
+
+    if (itemToDelete != null) {
+        AlertDialog(
+            onDismissRequest = { itemToDelete = null },
+            title = { Text("Hapus File?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("File \"${itemToDelete!!.title}\" akan dihapus dari galeri dan penyimpanan.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        controller.deleteSavedItem(itemToDelete!!)
+                        itemToDelete = null
+                    }
+                ) {
+                    Text("HAPUS", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { itemToDelete = null }) {
+                    Text("BATAL")
+                }
+            }
+        )
     }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(
-            "Galeri Download",
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-        Text(
-            "Tersimpan di Pictures/SoftRun",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                "GALERI",
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 1.sp
+            )
+            Text(
+                "Media yang tersimpan di folder SoftRun kamu",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
 
-        items.forEach { item ->
-            val infoLine = item.platform + " - " + item.quality + " - " + item.format.ext.uppercase()
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Cari file...", fontSize = 13.sp) },
+                leadingIcon = { Text("🔍") },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        Text(
+                            text = "✕",
+                            modifier = Modifier
+                                .clickable { searchQuery = "" }
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.weight(1f)
+            )
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .height(54.dp)
+                    .clickable { sortNewest = !sortNewest }
             ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier.padding(horizontal = 12.dp)
                 ) {
                     Text(
-                        if (item.format == MediaFormat.MP3) "🎵" else "🎬",
-                        style = MaterialTheme.typography.headlineSmall
+                        text = if (sortNewest) "Terbaru ▾" else "Terlama ▴",
+                        style = MaterialTheme.typography.labelLarge
                     )
-                    Column(modifier = Modifier.weight(1f)) {
+                }
+            }
+
+            Surface(
+                shape = CircleShape,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clickable { controller.refreshGallery() }
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text("↻", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        val filters = listOf("SEMUA", "VIDEO", "AUDIO", "FOTO")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(filters) { filter ->
+                val selected = selectedFilter == filter
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (selected) Color.White else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(
+                        1.dp,
+                        if (selected) Color.White else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier.clickable { selectedFilter = filter }
+                ) {
+                    Text(
+                        text = filter,
+                        color = if (selected) Color.Black else MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "${filteredItems.size} ITEM",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            letterSpacing = 1.sp
+        )
+
+        if (filteredItems.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text("📂", style = MaterialTheme.typography.displayMedium)
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Belum ada file di galeri.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                items(filteredItems, key = { it.uriString }) { item ->
+                    MoriGalleryCard(
+                        item = item,
+                        controller = controller,
+                        onPlayClick = { activePlayerItem = item },
+                        onDeleteClick = { itemToDelete = item }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoriGalleryCard(
+    item: SavedMediaItem,
+    controller: SoftRunController,
+    onPlayClick: () -> Unit,
+    onDeleteClick: () -> Unit
+) {
+    var thumbBitmap by remember(item.uriString) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(item.uriString) {
+        thumbBitmap = controller.loadLocalThumbnail(item)
+    }
+
+    val badgeLabel = when (item.format) {
+        MediaFormat.MP4 -> "VIDEO"
+        MediaFormat.MP3 -> "AUDIO"
+        MediaFormat.PHOTO -> "IMAGE"
+    }
+
+    Card(
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF16171F)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onPlayClick() }
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(175.dp)
+                    .background(Color(0xFF222430))
+            ) {
+                val bmp = thumbBitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = item.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Text(
-                            item.title,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = when (item.format) {
+                                MediaFormat.MP3 -> "🎵"
+                                MediaFormat.PHOTO -> "🖼️"
+                                MediaFormat.MP4 -> "🎬"
+                            },
+                            fontSize = 36.sp
                         )
-                        Text(
-                            infoLine,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color.Black.copy(alpha = 0.68f),
+                    modifier = Modifier
+                        .padding(8.dp)
+                        .align(Alignment.TopStart)
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+
+                if (item.format == MediaFormat.MP4 || item.format == MediaFormat.MP3) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color.Black.copy(alpha = 0.58f),
+                        modifier = Modifier
+                            .size(44.dp)
+                            .align(Alignment.Center)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "▶",
+                                color = Color.White,
+                                fontSize = 16.sp
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 9.dp)
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = item.title,
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = SoftRunStorage.formatDateAndSize(item.dateAddedMillis, item.sizeBytes)
+                            .ifBlank { "${item.platform} · ${item.format.ext.uppercase()}" },
+                        color = Color(0xFF9EA2B0),
+                        fontSize = 10.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Text(
+                    text = "🗑️",
+                    fontSize = 14.sp,
+                    modifier = Modifier
+                        .clickable { onDeleteClick() }
+                        .padding(start = 6.dp, top = 4.dp, bottom = 4.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun InAppMediaPlayerDialog(
+    item: SavedMediaItem,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val mediaUri = remember(item.uriString) { Uri.parse(item.uriString) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            color = Color(0xFF0E0F15),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                ) {
+                    Text(
+                        text = item.title,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    TextButton(onClick = onDismiss) {
+                        Text("TUTUP ✕", color = Color.White, fontWeight = FontWeight.Bold)
+                    }
+                }
+
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .background(Color.Black)
+                ) {
+                    when (item.format) {
+                        MediaFormat.MP4 -> {
+                            AndroidView(
+                                factory = { ctx ->
+                                    VideoView(ctx).apply {
+                                        val mc = MediaController(ctx)
+                                        mc.setAnchorView(this)
+                                        setMediaController(mc)
+                                        setVideoURI(mediaUri)
+                                        setOnPreparedListener { mp ->
+                                            mp.isLooping = true
+                                            start()
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        MediaFormat.MP3 -> {
+                            var isPlaying by remember { mutableStateOf(true) }
+                            val player = remember(mediaUri) {
+                                runCatching {
+                                    MediaPlayer.create(context, mediaUri)?.apply {
+                                        isLooping = true
+                                        start()
+                                    }
+                                }.getOrNull()
+                            }
+                            DisposableEffect(player) {
+                                onDispose {
+                                    runCatching {
+                                        if (player?.isPlaying == true) player.stop()
+                                        player?.release()
+                                    }
+                                }
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                modifier = Modifier.padding(24.dp)
+                            ) {
+                                Text("🎵", fontSize = 64.sp)
+                                Text(
+                                    text = item.title,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+                                Button(
+                                    onClick = {
+                                        player?.let { mp ->
+                                            if (mp.isPlaying) {
+                                                mp.pause()
+                                                isPlaying = false
+                                            } else {
+                                                mp.start()
+                                                isPlaying = true
+                                            }
+                                        }
+                                    }
+                                ) {
+                                    Text(if (isPlaying) "PAUSE" else "PLAY")
+                                }
+                            }
+                        }
+
+                        MediaFormat.PHOTO -> {
+                            var photoBmp by remember(mediaUri) { mutableStateOf<Bitmap?>(null) }
+                            LaunchedEffect(mediaUri) {
+                                photoBmp = runCatching {
+                                    context.contentResolver.openInputStream(mediaUri)?.use {
+                                        BitmapFactory.decodeStream(it)
+                                    }
+                                }.getOrNull()
+                            }
+                            val bmp = photoBmp
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp.asImageBitmap(),
+                                    contentDescription = item.title,
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text("Memuat foto...", color = Color.White)
+                            }
+                        }
                     }
                 }
             }
@@ -574,6 +1024,8 @@ fun SettingsScreen(
     onDarkModeChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -627,6 +1079,49 @@ fun SettingsScreen(
         ) {
             Column(
                 modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    "Author / Pembuat",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+
+                Text(
+                    text = "Muhammad Khoirudin",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Text(
+                    text = "Pengembang aplikasi SoftRun TikTok Media Downloader.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium
+                )
+
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            val intent = Intent(
+                                Intent.ACTION_VIEW,
+                                Uri.parse("https://github.com/khoirudin")
+                            )
+                            context.startActivity(intent)
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Profil Pembuat")
+                }
+            }
+        }
+
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
@@ -638,7 +1133,7 @@ fun SettingsScreen(
                 Text("Versi aplikasi: 1.0")
 
                 Text(
-                    "Simple and clean media downloader interface.",
+                    "Simple and clean TikTok media downloader interface.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
